@@ -13,8 +13,6 @@ var child_process = require('child_process');
 var fs = require('fs');
 var decl = ['--decl', 'decl'].includes(process.argv[2]);
 var force = decl || ['--force', 'force', '--full', 'full'].includes(process.argv[2]);
-var packageEngine = process.argv[2] === '--engine-package';
-var engineBuild = process.argv[2] === '--engine' || packageEngine;
 
 process.chdir(__dirname);
 
@@ -39,29 +37,21 @@ try {
 
 // Make sure config.js exists. If not, copy it over synchronously from
 // config-example.js, since it's needed before we can start the server
-if (!engineBuild) {
-	try {
-		require.resolve('./config/config');
-	} catch (err) {
-		if (err.code !== 'MODULE_NOT_FOUND') throw err; // should never happen
+try {
+	require.resolve('./config/config');
+} catch (err) {
+	if (err.code !== 'MODULE_NOT_FOUND') throw err; // should never happen
 
-		console.log('config.js does not exist. Creating one with default settings...');
-		fs.writeFileSync(
-			'config/config.js',
-			fs.readFileSync('config/config-example.js')
-		);
-	}
+	console.log('config.js does not exist. Creating one with default settings...');
+	fs.writeFileSync(
+		'config/config.js',
+		fs.readFileSync('config/config-example.js')
+	);
 }
 
 // for some reason, esbuild won't be requirable until a tick has passed
 // see https://stackoverflow.com/questions/53270058/node-cant-find-certain-modules-after-synchronous-install
 setImmediate(() => {
-	if (engineBuild) {
-		const {transpileEngine, archiveEngine} = require('./tools/build-utils');
-		const outdir = transpileEngine();
-		if (packageEngine) archiveEngine(outdir);
-		return;
-	}
 	require('./tools/build-utils').transpile(force, decl);
 	const {Dex} = require('./dist/sim/dex');
 	for (const entry of fs.readdirSync('data/text', {withFileTypes: true})) {

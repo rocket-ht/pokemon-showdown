@@ -38,30 +38,15 @@ Pokémon Showdown is many things:
 
 Pokémon Showdown simulates singles, doubles and triples battles in all the games out so far (Generations 1 through 9).
 
-### Standalone engine build
+### GraalJS single-file bundle
 
-Run `npm ci` and `npm run build:engine` to generate `.engine-dist/`.
-With Node.js 22.18.0 or later, load `.engine-dist/sim/engine-battle-stream.js` to use
-`EngineBattleStream`. The output includes the simulator, battle data and its runtime dependency.
+Run `npm ci` and build the self-contained in-memory GraalJS bundle directly from TypeScript:
 
-Run `npm run package:engine` to build and create `.engine-package/nomelat-engine.zip` and
-`.engine-package/engine.json`. Packaging uses Windows' `tar.exe` or `zip` on other platforms.
-The manifest is also inside the ZIP. Increment `engineVersion` in `tools/engine.json` for each
-released engine package, and increment `protocolVersion` for incompatible changes to the
-[host protocol](./sim/SIM-PROTOCOL.md#standalone-engine-protocol-for-hytale).
-Hytale can compare the external manifest with the installed one before extracting and check
-that the plugin supports the protocol version. The ZIP includes a root `index.js` entry point for
-GraalJS. Evaluating it returns a factory that accepts file and randomness functions provided by the
-Java host. The factory exposes `startBattle(id, commands)`, `sendBattleMessage(id, commands)` and
-`endBattle(id)`. Commands use the same newline-delimited protocol as `EngineBattleStream`. The
-first two calls return the output frames produced by the command batch.
-The build also includes the Nomelat translators under `nomelat/`. The host can call
-`replaceAssets(json)` with the complete `{moves, abilities}` catalog to publish it atomically.
-`getAssetIds()` returns the published asset-to-engine ID mappings as JSON. Use those IDs and
-`format.mod: "orbisforge"` for new battles using Nomelat assets. Existing battles retain the registry
-that was current when they started.
-The ZIP also includes `showdown-ids.json`, generated from the packaged Gen 9 Dex. The asset editor
-can read these native move, ability, species and item IDs before starting GraalJS.
+```bash
+npm run build:graal-bundle
+```
+
+This outputs `out/showdown.bundle.js`. Pushing a version tag (`v*`) automatically publishes `showdown.bundle.js` as a GitHub Release asset.
 
 Use `npm start` to run the web server for manual testing.
 

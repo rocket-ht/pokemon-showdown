@@ -17,8 +17,7 @@ databases/*.db*
 *.o
 *.o.dSYM
 # Typescript build artifacts
-.*-dist/
-/.engine-package/
+/out/
 tools/set-import/importer.js
 tools/modlog/converter.js
 *.tsbuildinfo

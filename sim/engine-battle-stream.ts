@@ -15,9 +15,9 @@ interface EnginePlayerOptions extends PlayerOptions {
 }
 
 // Retain the original roster when Team Preview changes the order or picks a subset.
-const rosters = new WeakMap<Side, { id: string, pokemon: Pokemon }[]>();
+export const rosters = new WeakMap<Side, { id: string, pokemon: Pokemon }[]>();
 
-class EngineBattle extends Battle {
+export class EngineBattle extends Battle {
 	readonly capturedPokemon: EnginePokemonState[] = [];
 	readonly wildSide?: SideID;
 	private escapedSide?: SideID;
