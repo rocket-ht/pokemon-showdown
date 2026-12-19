@@ -112,7 +112,7 @@ export class EngineBattle extends Battle {
 		return { side, item: itemId, target, applied, pokemonState: exportPokemonState(target, pokemon) };
 	}
 
-	/** Reports simulator state for the host. Hidden sources should stay server-side. */
+	/** Reports active trapping and escape-relevant state for the host. */
 	getTrappingState() {
 		this.requireActiveBattle();
 		const ids = new Map(
@@ -124,16 +124,12 @@ export class EngineBattle extends Battle {
 				id: ids.get(pokemon),
 				side: side.id,
 				switchBlocked: !!pokemon.trapped,
-				sources: pokemon.getTrapSources().map(({ effect, state, hidden }) => ({
-					id: effect.id,
-					name: effect.name,
-					type: effect.effectType,
-					causeId: state.sourceEffect?.id ?? effect.id,
-					causeName: state.sourceEffect?.name ?? effect.name,
-					sourcePokemonId: ids.get(state.source ?? state.target),
-					remainingTurns: state.duration,
-					hidden,
-				})),
+				trapped: pokemon.trapped,
+				maybeTrapped: !!pokemon.maybeTrapped,
+				effectiveSpeed: pokemon.getStat('spe'),
+				hasRunAway: pokemon.hasAbility('runaway'),
+				hasSmokeBall: pokemon.hasItem('smokeball'),
+				isGhost: pokemon.hasType('Ghost'),
 			}];
 		}));
 	}

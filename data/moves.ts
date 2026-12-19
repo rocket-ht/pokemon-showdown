@@ -16738,7 +16738,7 @@ export const Moves: import('../sim/dex-moves').MoveDataTable = {
 			onFoeTrapPokemonPriority: -15,
 			onFoeTrapPokemon(defender) {
 				if (defender !== this.effectState.source) return;
-				defender.setTrapped();
+				defender.trapped = true;
 			},
 			onFoeBeforeMovePriority: 12,
 			onFoeBeforeMove(attacker, defender, move) {
