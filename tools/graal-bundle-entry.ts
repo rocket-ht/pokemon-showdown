@@ -105,8 +105,10 @@ ModdedDexProto.loadAliases = function () {
 // Preload base data once at bundle evaluation time.
 Dex.includeData();
 
+type SlotId = 'p1' | 'p2' | 'p3' | 'p4';
+
 interface SideSpec {
-	slot: 'p1' | 'p2' | 'p3' | 'p4';
+	slot: SlotId;
 	name: string;
 	isWild?: boolean;
 	team: PokemonSpec[];
@@ -146,7 +148,7 @@ function applyInitialPokemonState(side: any, teamSpec: PokemonSpec[]) {
 		const spec = teamSpec[i];
 		if (!mon || !spec) continue;
 
-		const pokemonId = spec.id && spec.id.trim() ? spec.id : `${side.id}:${i + 1}`;
+		const pokemonId = spec.id?.trim() ? spec.id : `${side.id}:${i + 1}`;
 		roster.push({ id: pokemonId, pokemon: mon });
 
 		if (typeof spec.currentHp === 'number' && spec.currentHp >= 0) {
@@ -190,9 +192,9 @@ function applyInitialPokemonState(side: any, teamSpec: PokemonSpec[]) {
 	side.pokemonLeft = side.pokemon.filter((mon: any) => !mon.fainted).length;
 }
 
-function resolveWildSide(parsedFormat: any, sides: SideSpec[]): SideID | undefined {
+function resolveWildSide(parsedFormat: any, sides: SideSpec[]): SlotId | undefined {
 	if (typeof parsedFormat?.wildSide === 'string') {
-		return parsedFormat.wildSide as SideID;
+		return parsedFormat.wildSide as SlotId;
 	}
 	const explicitWild = sides.find(side => side.isWild);
 	if (explicitWild) return explicitWild.slot;
@@ -214,6 +216,7 @@ function startBattle(
 	const battle = new EngineBattle(
 		{
 			format: formatObj,
+			formatid: formatObj.id,
 			send: (type: string, data: string | string[]) => {
 				const payload = Array.isArray(data) ? data.join('\n') : String(data);
 				callback.onMessage(battleId, type, payload);
@@ -248,8 +251,8 @@ function startBattle(
 	for (const side of sides) {
 		battle.setPlayer(side.slot, {
 			name: side.name,
-			team: side.team as any,
-		});
+			team: side.team,
+		} as any);
 	}
 
 	// Showdown's "start" action resets side.pokemonLeft = side.pokemon.length;
@@ -306,7 +309,7 @@ function sendBattleMessage(battleId: string, lines: string[] | Iterable<string>)
 		case 'capture': {
 			const match = /^(p[1-4]) ([^\s]+)$/.exec(message);
 			if (match) {
-				battle.capturePokemon(match[1] as SideID, match[2]);
+				battle.capturePokemon(match[1] as SlotId, match[2]);
 			}
 			break;
 		}

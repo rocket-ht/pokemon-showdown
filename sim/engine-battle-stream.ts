@@ -25,7 +25,11 @@ export class EngineBattle extends Battle {
 	declare private winningSides?: SideID[];
 	private endedByForfeit = false;
 
-	constructor(options: ConstructorParameters<typeof Battle>[0], dex: ConstructorParameters<typeof Battle>[1], wildSide?: SideID) {
+	constructor(
+		options: ConstructorParameters<typeof Battle>[0],
+		dex: ConstructorParameters<typeof Battle>[1],
+		wildSide?: SideID
+	) {
 		super(options, dex);
 		this.wildSide = wildSide;
 	}
@@ -111,7 +115,9 @@ export class EngineBattle extends Battle {
 	/** Reports simulator state for the host. Hidden sources should stay server-side. */
 	getTrappingState() {
 		this.requireActiveBattle();
-		const ids = new Map(this.sides.flatMap(side => (rosters.get(side) ?? []).map(({ id, pokemon }) => [pokemon, id] as const)));
+		const ids = new Map(
+			this.sides.flatMap(side => (rosters.get(side) ?? []).map(({ id, pokemon }) => [pokemon, id] as const))
+		);
 		return this.sides.flatMap(side => side.active.flatMap(pokemon => {
 			if (!pokemon?.hp || pokemon.fainted) return [];
 			return [{
@@ -203,7 +209,8 @@ export class EngineBattle extends Battle {
 		const capturingSide = this.getSide(capturingSideId);
 		if (capturingSide !== wild.foe) throw new Error('Only the player facing the wild Pokemon can capture it');
 		const pokemon = wild.active[0];
-		if (!pokemon?.hp || pokemon.fainted || !rosters.get(wild)?.some(entry => entry.pokemon === pokemon && entry.id === id)) {
+		const hasTarget = rosters.get(wild)?.some(entry => entry.pokemon === pokemon && entry.id === id);
+		if (!pokemon?.hp || pokemon.fainted || !hasTarget) {
 			throw new Error('The capture target must be the active wild Pokemon');
 		}
 		if (wild.pokemonLeft !== 1) throw new Error('Capture requires exactly one living wild Pokemon');

@@ -117,7 +117,7 @@ describe('EngineBattleStream', () => {
 		for await (const message of stream) messages.push(message);
 		const result = JSON.parse(messages.find(message => message.startsWith('end\n')).slice(4));
 		assert.equal(result.winner, 'Alice');
-		assert.deepEqual([...effects].sort(), ['ability', 'item']);
+		assert.deepEqual([...effects].sort((a, b) => a.localeCompare(b)), ['ability', 'item']);
 		assert.deepEqual(result.pokemonState.p1, [{
 			id: 'party-123', hp: 120 - Math.floor(pokemon.maxhp / 8), maxHp: pokemon.maxhp, status: 'psn', pp: [2, 4],
 		}]);
