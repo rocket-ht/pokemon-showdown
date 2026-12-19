@@ -8,7 +8,7 @@
  *   - startBattle(callback, battleId, formatJson, sidesJson)
  *   - sendBattleMessage(battleId, lines)
  *   - endBattle(battleId)
- *   - syncAssets(speciesJson, movesJson, abilitiesJson)
+ *   - syncAssets(speciesJson, movesJson, abilitiesJson, typesJson)
  *   - ping()
  */
 
@@ -334,8 +334,55 @@ function endBattle(battleId: string) {
 	}
 }
 
-function syncAssets(speciesJson: string, movesJson: string, abilitiesJson: string) {
+function toShowdownTypeName(raw: string): string {
+	const id = toID(raw);
+	return id ? id.charAt(0).toUpperCase() + id.slice(1) : '';
+}
+
+function syncAssets(speciesJson: string, movesJson: string, abilitiesJson: string, typesJson?: string) {
 	const data = Dex.data;
+
+	if (typesJson) {
+		const typeOverrides: Record<string, {
+			weaknesses?: string[],
+			resistances?: string[],
+			immunities?: string[],
+		}> = JSON.parse(typesJson);
+
+		for (const [rawId, entry] of Object.entries(typeOverrides)) {
+			const id = toID(rawId);
+			if (!id) continue;
+			const existing = data.TypeChart[id];
+			const damageTaken: Record<string, number> = {};
+
+			// Preserve Showdown's built-in lowercase status/effect immunities (e.g. brn, par, prankster, powder).
+			if (existing?.damageTaken) {
+				for (const [key, value] of Object.entries(existing.damageTaken)) {
+					if (/^[a-z]/.test(key)) {
+						damageTaken[key] = value;
+					}
+				}
+			}
+
+			for (const weak of entry.weaknesses ?? []) {
+				const typeName = toShowdownTypeName(weak);
+				if (typeName) damageTaken[typeName] = 1;
+			}
+			for (const resist of entry.resistances ?? []) {
+				const typeName = toShowdownTypeName(resist);
+				if (typeName && damageTaken[typeName] === undefined) damageTaken[typeName] = 2;
+			}
+			for (const immune of entry.immunities ?? []) {
+				const typeName = toShowdownTypeName(immune);
+				if (typeName) damageTaken[typeName] = 3;
+			}
+
+			data.TypeChart[id] = existing ? { ...existing, damageTaken } : { damageTaken };
+			(Dex.types as any).typeCache?.delete?.(id);
+		}
+		(Dex.types as any).allCache = null;
+		(Dex.types as any).namesCache = null;
+	}
 
 	if (speciesJson) {
 		const speciesOverrides: Record<string, any> = JSON.parse(speciesJson);
