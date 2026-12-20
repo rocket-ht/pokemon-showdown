@@ -70,6 +70,9 @@ export interface BattleEffectSpec {
 		'GLUTTONY_EARLY_BERRY' | 'RIPEN_DOUBLE_BERRY' | 'NEUTRALIZE_ABILITIES' |
 		'COPY_ALLY_ABILITY' | 'SHARE_ITEM_WITH_ALLY' | 'PICKUP_USED_ITEM' |
 		'MIMICRY_TERRAIN_TYPE' | 'PROTOSYNTHESIS_BOOST' | 'QUARK_DRIVE_BOOST' |
+		'CONSECUTIVE_MOVE_BOOST' | 'IGNORE_WEATHER' | 'ACTIVATE_PARADOX_BOOST' |
+		'PRIMAL_REVERSION' | 'SCOUT_FOE_ITEM' | 'SCOUT_FOE_STRONGEST_MOVE' |
+		'SCOUT_FOE_SUPER_EFFECTIVE' | 'CLEAR_WEATHER_AND_TERRAIN' |
 		'IMMUNE_TO_ALLY_MOVES' | 'IMMUNE_TO_TYPE' |
 		'IMMUNE_TO_MOVE' | 'IMMUNE_AND_HEAL' | 'IMMUNE_TO_STATUS' |
 		'IMMUNE_TO_VOLATILE' | 'IMMUNE_TO_CRIT' | 'IMMUNE_TO_RECOIL' |
@@ -420,6 +423,66 @@ function executeSideEffect(
 				holder.setAbility(allyAb, ally);
 				triggered = true;
 			}
+		}
+		break;
+	case 'CLEAR_WEATHER_AND_TERRAIN':
+		battle.field.clearWeather();
+		battle.field.clearTerrain();
+		triggered = true;
+		break;
+	case 'SCOUT_FOE_ITEM':
+		for (const foe of holder?.foes?.() ?? []) {
+			if (foe.item) {
+				battle.add('-item', foe, foe.getItem().name, '[from] ability: ' + holder.getAbility()?.name, '[of] ' + holder);
+				triggered = true;
+			}
+		}
+		break;
+	case 'SCOUT_FOE_STRONGEST_MOVE': {
+		let bestPower = 0;
+		let bestMove: any = null;
+		let bestFoe: any = null;
+		for (const foe of holder?.foes?.() ?? []) {
+			for (const slot of foe.moveSlots ?? []) {
+				const m = battle.dex.moves.get(slot.id);
+				const bp = m.ohko ? 150 : (m.basePower || 0);
+				if (bp > bestPower) {
+					bestPower = bp;
+					bestMove = m;
+					bestFoe = foe;
+				}
+			}
+		}
+		if (bestMove && bestFoe) {
+			battle.add('-activate', holder, 'ability: ' + holder.getAbility()?.name, bestMove.name, '[of] ' + bestFoe);
+			triggered = true;
+		}
+		break;
+	}
+	case 'SCOUT_FOE_SUPER_EFFECTIVE':
+		for (const foe of holder?.foes?.() ?? []) {
+			for (const slot of foe.moveSlots ?? []) {
+				const m = battle.dex.moves.get(slot.id);
+				if (m.category !== 'Status' && (m.ohko || battle.dex.getEffectiveness(m.type, holder) > 0)) {
+					battle.add('-activate', holder, 'ability: ' + holder.getAbility()?.name);
+					triggered = true;
+					break;
+				}
+			}
+			if (triggered) break;
+		}
+		break;
+	case 'ACTIVATE_PARADOX_BOOST':
+		if (holder && (holder.hasAbility('protosynthesis') || holder.hasAbility('quarkdrive'))) {
+			const best = holder.getBestStat(false, true);
+			battle.boost({ [best]: 1 }, holder);
+			triggered = true;
+		}
+		break;
+	case 'PRIMAL_REVERSION':
+		if (holder && typeof battle.primal === 'function') {
+			battle.primal(holder);
+			triggered = true;
 		}
 		break;
 	case 'MODIFY_BOOSTS':
@@ -1025,6 +1088,27 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 		};
 	}
 
+	const consecBoost = effects.find(e => e.action === 'CONSECUTIVE_MOVE_BOOST');
+	if (consecBoost) {
+		const step = consecBoost.multiplier ?? 0.2;
+		hooks.onStart = function (this: any, pokemon: any) {
+			pokemon.addVolatile('metronome');
+		};
+		hooks.onBasePower = function (this: any, basePower: number, source: any) {
+			const num = source.volatiles?.metronome?.numConsecutive ?? 0;
+			if (num > 0) return this.chainModify(Math.min(2, 1 + num * step));
+			return basePower;
+		};
+	}
+
+	if (effects.some(e => e.action === 'IGNORE_WEATHER')) {
+		hooks.onStart = function (this: any, pokemon: any) {
+			if (!pokemon.ignoringItem()) {
+				pokemon.itemState.utilityUmbrella = true;
+			}
+		};
+	}
+
 	const ppCostMods = effects.filter(e => e.action === 'EXTRA_PP_COST' && typeof e.flatAmount === 'number');
 	if (ppCostMods.length) {
 		const extra = ppCostMods[0].flatAmount ?? 1;
@@ -1554,12 +1638,18 @@ export interface DynamicPowerSpec {
 
 export interface MoveMechanicsSpec {
 	dynamicPower?: DynamicPowerSpec;
-	dynamicDamage?: 'HALF_TARGET_HP' | 'MATCH_USER_HP' | 'USER_HP_SACRIFICE';
+	dynamicDamage?:
+		'HALF_TARGET_HP' | 'MATCH_USER_HP' | 'USER_HP_SACRIFICE' |
+		'COUNTER_PHYSICAL' | 'COUNTER_SPECIAL' | 'COUNTER_ANY';
 	removesItem?: boolean;
 	breaksScreens?: boolean;
 	clearsHazards?: boolean;
 	clearsTerrain?: boolean;
 	resetsBoosts?: boolean;
+	swapsItems?: boolean;
+	splitsHp?: boolean;
+	curesTeamStatus?: boolean;
+	swapsSideConditions?: boolean;
 }
 
 const HAZARD_IDS = ['spikes', 'toxicspikes', 'stealthrock', 'stickyweb'];
@@ -1651,6 +1741,18 @@ export function compileMoveMechanics(spec: MoveMechanicsSpec): Record<string, an
 				pokemon.faint();
 				return dmg;
 			}
+			case 'COUNTER_PHYSICAL': {
+				const last = pokemon.hurtThisTurn;
+				return last > 0 && pokemon.lastDamageCategory === 'Physical' ? last * 2 : false;
+			}
+			case 'COUNTER_SPECIAL': {
+				const last = pokemon.hurtThisTurn;
+				return last > 0 && pokemon.lastDamageCategory === 'Special' ? last * 2 : false;
+			}
+			case 'COUNTER_ANY': {
+				const last = pokemon.hurtThisTurn;
+				return last > 0 ? Math.max(1, Math.floor(last * 1.5)) : false;
+			}
 			default:
 				return false;
 			}
@@ -1665,13 +1767,37 @@ export function compileMoveMechanics(spec: MoveMechanicsSpec): Record<string, an
 		};
 	}
 
-	if (spec.removesItem || spec.clearsHazards || spec.clearsTerrain || spec.resetsBoosts) {
+	if (spec.removesItem || spec.clearsHazards || spec.clearsTerrain || spec.resetsBoosts ||
+		spec.swapsItems || spec.splitsHp || spec.curesTeamStatus || spec.swapsSideConditions) {
 		hooks.onAfterHit = function (this: any, target: any, source: any, move: any) {
 			if (spec.removesItem && source.hp && target?.hp) {
 				const item = target.takeItem(source);
 				if (item) {
 					this.add('-enditem', target, item.name, '[from] move: ' + move.name, '[of] ' + source);
 				}
+			}
+			if (spec.swapsItems && source.hp && target?.hp) {
+				const myItem = source.takeItem();
+				const foeItem = target.takeItem();
+				if (foeItem) source.setItem(foeItem);
+				if (myItem) target.setItem(myItem);
+			}
+			if (spec.splitsHp && source.hp && target?.hp) {
+				const avg = Math.max(1, Math.floor((source.hp + target.hp) / 2));
+				source.sethp(avg);
+				target.sethp(avg);
+				this.add('-sethp', target, target.getHealth, '[from] move: ' + move.name, '[silent]');
+				this.add('-sethp', source, source.getHealth, '[from] move: ' + move.name);
+			}
+			if (spec.curesTeamStatus) {
+				for (const ally of source.side.pokemon) {
+					if (ally.status) ally.cureStatus();
+				}
+			}
+			if (spec.swapsSideConditions && target?.side) {
+				const tmp = source.side.sideConditions;
+				source.side.sideConditions = target.side.sideConditions;
+				target.side.sideConditions = tmp;
 			}
 			if (spec.clearsHazards) {
 				for (const hazard of HAZARD_IDS) {

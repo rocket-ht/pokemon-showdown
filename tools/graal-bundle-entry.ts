@@ -414,6 +414,10 @@ function syncAssets(
 				clearsHazards,
 				clearsTerrain,
 				resetsBoosts,
+				swapsItems,
+				splitsHp,
+				curesTeamStatus,
+				swapsSideConditions,
 				...rest
 			} = entry;
 			const compiledMoveHooks = compileMoveMechanics({
@@ -424,6 +428,10 @@ function syncAssets(
 				clearsHazards,
 				clearsTerrain,
 				resetsBoosts,
+				swapsItems,
+				splitsHp,
+				curesTeamStatus,
+				swapsSideConditions,
 			});
 			if (existing) {
 				const merged: any = { ...existing, ...rest };
