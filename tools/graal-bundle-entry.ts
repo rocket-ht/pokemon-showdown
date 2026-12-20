@@ -400,7 +400,13 @@ function syncAssets(speciesJson: string, movesJson: string, abilitiesJson: strin
 			const id = toID(rawId);
 			const existing = data.Moves[id];
 			if (existing) {
-				data.Moves[id] = { ...existing, ...entry };
+				const merged: any = { ...existing, ...entry };
+				if (entry.secondaries) {
+					delete merged.secondary;
+				} else if (entry.secondary) {
+					delete merged.secondaries;
+				}
+				data.Moves[id] = merged;
 			} else {
 				data.Moves[id] = {
 					num: 10000,
