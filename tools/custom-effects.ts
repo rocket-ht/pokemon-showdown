@@ -22,14 +22,16 @@ export interface EffectConditionSpec {
 	weather?: string;
 	terrain?: string;
 	status?: string;
+	volatileStatus?: string;
+	foeStatus?: string;
 	contactOnly?: boolean;
 }
 
 export interface BattleEffectSpec {
 	trigger:
 		'ON_SWITCH_IN' | 'ON_SWITCH_OUT' | 'ON_ATTACK' | 'ON_AFTER_ATTACK' |
-		'ON_DEFEND' | 'ON_CONTACT' | 'ON_KO' | 'ON_FAINT' | 'ON_STAT_DROP' |
-		'ON_HP_DROP' | 'ON_TURN_END' | 'PASSIVE';
+		'ON_DEFEND' | 'ON_CONTACT' | 'ON_KO' | 'ON_FAINT' | 'ON_FLINCH' |
+		'ON_STAT_DROP' | 'ON_HP_DROP' | 'ON_ZERO_PP' | 'ON_TURN_END' | 'PASSIVE';
 	condition?: EffectConditionSpec;
 	action:
 		'MULTIPLY_POWER' | 'MULTIPLY_STAT' | 'MULTIPLY_ACCURACY' | 'MULTIPLY_STAB' |
@@ -42,13 +44,14 @@ export interface BattleEffectSpec {
 		'IMMUNE_TO_CRIT' | 'IMMUNE_TO_INDIRECT_DAMAGE' | 'IMMUNE_TO_SECONDARY' |
 		'IMMUNE_TO_TRAP' | 'ONLY_SUPER_EFFECTIVE_HITS' | 'PREVENT_STAT_DROP' |
 		'HEAL_PERCENT' | 'HEAL_FLAT' | 'HEAL_PERCENT_OF_DAMAGE' | 'DAMAGE_PERCENT' |
-		'APPLY_STATUS' | 'CURE_STATUS' | 'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
+		'APPLY_STATUS' | 'CURE_STATUS' | 'APPLY_VOLATILE' | 'CURE_VOLATILE' |
+		'RESTORE_PP' | 'BOOST_BEST_STAT' | 'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
 	target?: 'SELF' | 'FOE';
 	chance?: number;
 	multiplier?: number;
 	percent?: number;
 	flatAmount?: number;
-	stat?: 'atk' | 'def' | 'spa' | 'spd' | 'spe';
+	stat?: 'atk' | 'def' | 'spa' | 'spd' | 'spe' | 'accuracy' | 'evasion';
 	effectType?: string;
 	effectStatus?: string;
 	effectVolatile?: string;
@@ -117,6 +120,11 @@ function matchesCondition(
 	if (cond.weather && !battle.field.isWeather(toID(cond.weather))) return false;
 	if (cond.terrain && !battle.field.isTerrain(toID(cond.terrain))) return false;
 	if (cond.status && holder.status !== toID(cond.status)) return false;
+	if (cond.volatileStatus && !holder?.volatiles?.[toID(cond.volatileStatus)]) return false;
+	if (cond.foeStatus) {
+		const foe = defender ?? holder?.side?.foe?.active?.[0];
+		if (!foe || foe.status !== toID(cond.foeStatus)) return false;
+	}
 	return true;
 }
 
@@ -177,6 +185,42 @@ function executeSideEffect(
 				recipient.cureStatus();
 				triggered = true;
 			}
+		}
+		break;
+	case 'APPLY_VOLATILE':
+		if (recipient && !recipient.fainted && effect.effectVolatile) {
+			if (recipient.addVolatile(toID(effect.effectVolatile), holder)) {
+				triggered = true;
+			}
+		}
+		break;
+	case 'CURE_VOLATILE':
+		if (recipient) {
+			if (effect.effectVolatile) {
+				if (recipient.removeVolatile(toID(effect.effectVolatile))) triggered = true;
+			} else {
+				const mental = ['attract', 'taunt', 'encore', 'torment', 'disable', 'healblock'];
+				for (const v of mental) {
+					if (recipient.removeVolatile(v)) triggered = true;
+				}
+			}
+		}
+		break;
+	case 'RESTORE_PP':
+		if (recipient && typeof effect.flatAmount === 'number') {
+			const emptySlot = recipient.moveSlots?.find((s: any) => s.pp === 0);
+			if (emptySlot) {
+				emptySlot.pp = Math.min(emptySlot.maxpp, emptySlot.pp + effect.flatAmount);
+				battle.add('-activate', recipient, 'item: ' + holder.getItem()?.name, emptySlot.move);
+				triggered = true;
+			}
+		}
+		break;
+	case 'BOOST_BEST_STAT':
+		if (recipient && typeof recipient.getBestStat === 'function') {
+			const best = recipient.getBestStat(true, true);
+			battle.boost({ [best]: effect.flatAmount ?? 1 }, recipient, holder);
+			triggered = true;
 		}
 		break;
 	case 'MODIFY_BOOSTS':
@@ -281,12 +325,28 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 		};
 	}
 
-	const hpDrop = effects.filter(e => e.trigger === 'ON_HP_DROP');
+	const hpDrop = effects.filter(e => e.trigger === 'ON_HP_DROP' || e.trigger === 'ON_ZERO_PP');
 	if (hpDrop.length) {
 		hooks.onUpdate = function (this: any, pokemon: any) {
 			if (!pokemon?.hp) return;
 			const foe = pokemon.side?.foe?.active?.[0] ?? null;
 			for (const effect of hpDrop) {
+				if (effect.trigger === 'ON_ZERO_PP') {
+					const hasZero = pokemon.moveSlots?.some((s: any) => s.pp === 0);
+					if (!hasZero) continue;
+				}
+				if (matchesCondition(this, pokemon, null, effect.condition, false, foe)) {
+					executeSideEffect(this, pokemon, foe, effect);
+				}
+			}
+		};
+	}
+
+	const onFlinch = effects.filter(e => e.trigger === 'ON_FLINCH');
+	if (onFlinch.length) {
+		hooks.onFlinch = function (this: any, pokemon: any) {
+			const foe = pokemon.side?.foe?.active?.[0] ?? null;
+			for (const effect of onFlinch) {
 				if (matchesCondition(this, pokemon, null, effect.condition, false, foe)) {
 					executeSideEffect(this, pokemon, foe, effect);
 				}
