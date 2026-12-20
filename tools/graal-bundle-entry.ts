@@ -462,11 +462,12 @@ function syncAssets(
 			const compiledHooks = hasCustomEffects ?
 				compileBattleEffects(entry.effects as BattleEffectSpec[]) :
 				{};
-			const { effects: _ignored, ...rest } = entry;
+			const { effects: _ignored, unstealable, ...rest } = entry;
 			const base = existing ?
 				(hasCustomEffects ? stripCallbacks(existing) : existing) :
 				{ num: 10000, gen: Dex.gen };
-			data.Items[id] = { ...base, ...rest, ...compiledHooks };
+			const unstealableHook = unstealable ? { onTakeItem: false } : {};
+			data.Items[id] = { ...base, ...rest, ...compiledHooks, ...unstealableHook };
 			(Dex.items as any).itemCache?.delete?.(id);
 		}
 	}
