@@ -39,7 +39,8 @@ export interface BattleEffectSpec {
 		'ON_SWITCH_IN' | 'ON_SWITCH_OUT' | 'ON_ATTACK' | 'ON_AFTER_ATTACK' |
 		'ON_DEFEND' | 'ON_CONTACT' | 'ON_KO' | 'ON_FAINT' | 'ON_FLINCH' |
 		'ON_CRIT_TAKEN' | 'ON_THRESHOLD_CROSS' | 'ON_ITEM_LOST' | 'ON_FOE_BOOST' |
-		'ON_STAT_DROP' | 'ON_HP_DROP' | 'ON_ZERO_PP' | 'ON_TURN_END' | 'PASSIVE';
+		'ON_STAT_DROP' | 'ON_HP_DROP' | 'ON_BERRY_EAT' | 'ON_ALLY_FAINT' |
+		'ON_ZERO_PP' | 'ON_TURN_END' | 'PASSIVE';
 	condition?: EffectConditionSpec;
 	action:
 		'MULTIPLY_POWER' | 'MULTIPLY_STAT' | 'MULTIPLY_ACCURACY' | 'MULTIPLY_STAB' |
@@ -60,7 +61,16 @@ export interface BattleEffectSpec {
 		'SYNCHRONIZE_STATUS' | 'LIQUID_OOZE_DAMAGE' | 'DAMAGE_MATCHING_FINAL_HP' |
 		'STEAL_ITEM' | 'CHANGE_HOLDER_TYPE_TO_MOVE' | 'SPREAD_ABILITY_ON_CONTACT' |
 		'SWAP_ABILITY_ON_CONTACT' | 'TRACE_FOE_ABILITY' | 'BLOCK_FOE_BERRIES' |
-		'COPY_FOE_BOOSTS' | 'BLOCK_EXPLOSIONS' | 'IMMUNE_TO_TYPE' |
+		'COPY_FOE_BOOSTS' | 'COPY_ALLY_BOOSTS' | 'BLOCK_EXPLOSIONS' |
+		'PARENTAL_BOND_SECOND_HIT' | 'SUPREME_OVERLORD_BOOST' | 'RIVALRY_BOOST' |
+		'ALLY_DAMAGE_REDUCTION' | 'ALLY_POWER_BOOST' | 'PLUS_MINUS_BOOST' |
+		'SLOW_START_DEBUFF' | 'TRUANT_TURN_SKIP' | 'COMATOSE_SLEEP' |
+		'IGNORE_HELD_ITEM' | 'CORROSION_POISON' | 'FAST_WAKE_UP' |
+		'DANCER_COPY_DANCE' | 'HARVEST_BERRY' | 'CUD_CHEW_BERRY' |
+		'GLUTTONY_EARLY_BERRY' | 'RIPEN_DOUBLE_BERRY' | 'NEUTRALIZE_ABILITIES' |
+		'COPY_ALLY_ABILITY' | 'SHARE_ITEM_WITH_ALLY' | 'PICKUP_USED_ITEM' |
+		'MIMICRY_TERRAIN_TYPE' | 'PROTOSYNTHESIS_BOOST' | 'QUARK_DRIVE_BOOST' |
+		'IMMUNE_TO_ALLY_MOVES' | 'IMMUNE_TO_TYPE' |
 		'IMMUNE_TO_MOVE' | 'IMMUNE_AND_HEAL' | 'IMMUNE_TO_STATUS' |
 		'IMMUNE_TO_VOLATILE' | 'IMMUNE_TO_CRIT' | 'IMMUNE_TO_RECOIL' |
 		'IMMUNE_TO_HAZARDS' | 'IMMUNE_TO_INDIRECT_DAMAGE' | 'IMMUNE_TO_SECONDARY' |
@@ -68,7 +78,7 @@ export interface BattleEffectSpec {
 		'HEAL_PERCENT' | 'HEAL_FLAT' | 'HEAL_PERCENT_OF_DAMAGE' | 'DAMAGE_PERCENT' |
 		'APPLY_STATUS' | 'CURE_STATUS' | 'APPLY_VOLATILE' | 'CURE_VOLATILE' |
 		'RESTORE_PP' | 'BOOST_BEST_STAT' | 'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
-	target?: 'SELF' | 'FOE';
+	target?: 'SELF' | 'FOE' | 'ALLY';
 	chance?: number;
 	multiplier?: number;
 	percent?: number;
@@ -82,6 +92,7 @@ export interface BattleEffectSpec {
 	effectSideCondition?: string;
 	boosts?: Record<string, number>;
 	consumeItem?: boolean;
+	oncePerBattle?: boolean;
 }
 
 function matchesCondition(
@@ -190,8 +201,10 @@ function executeSideEffect(
 	effect: BattleEffectSpec,
 	lastDamage = 0
 ) {
+	if (effect.oncePerBattle && holder?.oncePerBattleTriggered) return;
 	if (!passesChance(battle, effect.chance)) return;
-	const recipient = effect.target === 'FOE' ? opponent : holder;
+	const ally = holder?.adjacentAllies?.()?.[0] ?? null;
+	const recipient = effect.target === 'FOE' ? opponent : (effect.target === 'ALLY' ? ally : holder);
 	let triggered = false;
 
 	switch (effect.action) {
@@ -393,6 +406,22 @@ function executeSideEffect(
 			}
 		}
 		break;
+	case 'COPY_ALLY_BOOSTS':
+		if (holder && ally?.boosts) {
+			holder.boosts = { ...ally.boosts };
+			battle.add('-copyboost', holder, ally, '[from] ability: ' + holder.getAbility()?.name);
+			triggered = true;
+		}
+		break;
+	case 'COPY_ALLY_ABILITY':
+		if (holder && ally) {
+			const allyAb = ally.getAbility();
+			if (allyAb && !allyAb.flags?.noreceiver) {
+				holder.setAbility(allyAb, ally);
+				triggered = true;
+			}
+		}
+		break;
 	case 'MODIFY_BOOSTS':
 		if (recipient && effect.boosts) {
 			battle.boost(effect.boosts, recipient, holder);
@@ -415,8 +444,9 @@ function executeSideEffect(
 		break;
 	}
 
-	if (triggered && effect.consumeItem && typeof holder.useItem === 'function') {
-		holder.useItem();
+	if (triggered) {
+		if (effect.oncePerBattle && holder) holder.oncePerBattleTriggered = true;
+		if (effect.consumeItem && typeof holder.useItem === 'function') holder.useItem();
 	}
 }
 
@@ -456,6 +486,36 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 			for (const rule of onKo) {
 				if (matchesCondition(this, source, effect, rule.condition, false, target)) {
 					executeSideEffect(this, source, target, rule);
+				}
+			}
+		};
+	}
+
+	const onBerryEat = effects.filter(e => e.trigger === 'ON_BERRY_EAT');
+	if (onBerryEat.length) {
+		hooks.onEatItem = function (this: any, _item: any, pokemon: any) {
+			const foe = pokemon.side?.foe?.active?.[0] ?? null;
+			for (const rule of onBerryEat) {
+				if (matchesCondition(this, pokemon, null, rule.condition, false, foe)) {
+					executeSideEffect(this, pokemon, foe, rule);
+				}
+			}
+		};
+	}
+
+	const onAllyFaint = effects.filter(e => e.trigger === 'ON_ALLY_FAINT');
+	if (onAllyFaint.length) {
+		hooks.onAllyFaint = function (this: any, target: any) {
+			const holder = this.effectState?.target;
+			if (!holder?.hp) return;
+			for (const rule of onAllyFaint) {
+				if (rule.action === 'COPY_ALLY_ABILITY') {
+					const allyAb = target.getAbility();
+					if (allyAb && !allyAb.flags?.noreceiver) {
+						holder.setAbility(allyAb, target);
+					}
+				} else {
+					executeSideEffect(this, holder, target, rule);
 				}
 			}
 		};
@@ -764,6 +824,203 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 			if (['explosion', 'mindblown', 'mistyexplosion', 'selfdestruct'].includes(effect?.id)) {
 				this.attrLastMove('[still]');
 				return false;
+			}
+		};
+	}
+
+	const allyDmgRed = effects.find(e => e.action === 'ALLY_DAMAGE_REDUCTION');
+	if (allyDmgRed) {
+		const mult = allyDmgRed.multiplier ?? 0.75;
+		hooks.onAnyModifyDamage = function (this: any, damage: number, _source: any, target: any) {
+			if (target !== this.effectState?.target && target.isAlly(this.effectState?.target)) {
+				return this.chainModify(mult);
+			}
+			return damage;
+		};
+	}
+
+	const allyPowBoost = effects.find(e => e.action === 'ALLY_POWER_BOOST');
+	if (allyPowBoost) {
+		const mult = allyPowBoost.multiplier ?? 1.3;
+		hooks.onAllyBasePower = function (this: any, basePower: number, attacker: any, _defender: any, move: any) {
+			if (attacker !== this.effectState?.target &&
+				matchesCondition(this, attacker, move, allyPowBoost.condition)) {
+				return this.chainModify(mult);
+			}
+			return basePower;
+		};
+	}
+
+	const plusMinus = effects.find(e => e.action === 'PLUS_MINUS_BOOST');
+	if (plusMinus) {
+		const mult = plusMinus.multiplier ?? 1.5;
+		hooks.onModifySpA = function (this: any, spa: number, pokemon: any) {
+			for (const allyActive of pokemon.allies()) {
+				if (allyActive.hasAbility(['minus', 'plus'])) {
+					return this.chainModify(mult);
+				}
+			}
+			return spa;
+		};
+	}
+
+	if (effects.some(e => e.action === 'PARENTAL_BOND_SECOND_HIT')) {
+		hooks.onPrepareHit = function (this: any, source: any, target: any, move: any) {
+			if (move.category === 'Status' || move.multihit || move.flags?.noparentalbond ||
+				move.flags?.charge || move.isZ || move.isMax) return;
+			move.multihit = 2;
+			move.multihitType = 'parentalbond';
+		};
+	}
+
+	if (effects.some(e => e.action === 'SUPREME_OVERLORD_BOOST')) {
+		hooks.onBasePower = function (this: any, basePower: number, attacker: any) {
+			const fallen = Math.min(5, attacker.side.pokemon.filter((p: any) => p.fainted).length);
+			return fallen > 0 ? this.chainModify(1 + 0.1 * fallen) : basePower;
+		};
+	}
+
+	if (effects.some(e => e.action === 'RIVALRY_BOOST')) {
+		hooks.onBasePower = function (this: any, basePower: number, attacker: any, defender: any) {
+			if (attacker.gender && defender.gender) {
+				return this.chainModify(attacker.gender === defender.gender ? 1.25 : 0.75);
+			}
+			return basePower;
+		};
+	}
+
+	if (effects.some(e => e.action === 'SLOW_START_DEBUFF')) {
+		hooks.onModifyAtk = function (this: any, atk: number, pokemon: any) {
+			return pokemon.activeTurns <= 5 ? this.chainModify(0.5) : atk;
+		};
+		hooks.onModifySpe = function (this: any, spe: number, pokemon: any) {
+			return pokemon.activeTurns <= 5 ? this.chainModify(0.5) : spe;
+		};
+	}
+
+	if (effects.some(e => e.action === 'TRUANT_TURN_SKIP')) {
+		hooks.onBeforeMove = function (this: any, pokemon: any) {
+			if (pokemon.removeVolatile('truant')) {
+				this.add('cant', pokemon, 'ability: Truant');
+				return false;
+			}
+			pokemon.addVolatile('truant');
+		};
+	}
+
+	if (effects.some(e => e.action === 'COMATOSE_SLEEP')) {
+		hooks.onSetStatus = function () {
+			return false;
+		};
+	}
+
+	if (effects.some(e => e.action === 'IGNORE_HELD_ITEM')) {
+		// Showdown checks pokemon.ignoringItem() via ability id === 'klutz' or item ignoreKlutz.
+		hooks.onStart = function (this: any, pokemon: any) {
+			this.singleEvent('End', pokemon.getItem(), pokemon.itemState, pokemon);
+		};
+	}
+
+	if (effects.some(e => e.action === 'IMMUNE_TO_ALLY_MOVES')) {
+		hooks.onTryHit = function (this: any, target: any, source: any, move: any) {
+			if (target !== source && target.isAlly(source) && move.category !== 'Status') {
+				return null;
+			}
+		};
+	}
+
+	if (effects.some(e => e.action === 'HARVEST_BERRY')) {
+		hooks.onResidual = function (this: any, pokemon: any) {
+			if (this.field.isWeather(['sunnyday', 'desolateland']) || this.randomChance(1, 2)) {
+				if (pokemon.hp && !pokemon.item && this.dex.items.get(pokemon.lastItem).isBerry) {
+					pokemon.setItem(pokemon.lastItem);
+					pokemon.lastItem = '';
+				}
+			}
+		};
+	}
+
+	if (effects.some(e => e.action === 'GLUTTONY_EARLY_BERRY')) {
+		hooks.onStart = function (this: any, pokemon: any) {
+			pokemon.abilityState.gluttony = true;
+		};
+		hooks.onDamage = function (this: any, _damage: number, target: any) {
+			target.abilityState.gluttony = true;
+		};
+	}
+
+	if (effects.some(e => e.action === 'RIPEN_DOUBLE_BERRY')) {
+		hooks.onTryHeal = function (this: any, damage: number, _target: any, _source: any, effect: any) {
+			if (effect?.isBerry) return this.chainModify(2);
+		};
+		hooks.onChangeBoost = function (this: any, boost: Record<string, number>, _target: any, _source: any, effect: any) {
+			if (effect?.isBerry) {
+				for (const k of Object.keys(boost)) boost[k] *= 2;
+			}
+		};
+	}
+
+	if (effects.some(e => e.action === 'SHARE_ITEM_WITH_ALLY')) {
+		hooks.onAllyAfterUseItem = function (this: any, _item: any, pokemon: any) {
+			const source = this.effectState?.target;
+			if (!source || source === pokemon || !source.item) return;
+			const myItem = source.takeItem();
+			if (myItem && !pokemon.setItem(myItem)) source.item = myItem.id;
+		};
+	}
+
+	if (effects.some(e => e.action === 'PICKUP_USED_ITEM')) {
+		hooks.onResidual = function (this: any, pokemon: any) {
+			if (pokemon.item) return;
+			const targets = this.getAllActive().filter((t: any) => t.lastItem && t.usedItemThisTurn);
+			if (!targets.length) return;
+			const picked = this.sample(targets);
+			const item = picked.lastItem;
+			picked.lastItem = '';
+			pokemon.setItem(item);
+		};
+	}
+
+	if (effects.some(e => e.action === 'MIMICRY_TERRAIN_TYPE')) {
+		const applyMimicry = function (this: any, pokemon: any) {
+			const map: Record<string, string> = {
+				electricterrain: 'Electric',
+				grassyterrain: 'Grass',
+				mistyterrain: 'Fairy',
+				psychicterrain: 'Psychic',
+			};
+			const t = map[this.field.terrain];
+			if (t) pokemon.setType(t);
+		};
+		hooks.onStart = applyMimicry;
+		hooks.onTerrainChange = applyMimicry;
+	}
+
+	if (effects.some(e => e.action === 'PROTOSYNTHESIS_BOOST')) {
+		hooks.onStart = function (this: any, pokemon: any) {
+			if (this.field.isWeather('sunnyday') || pokemon.useItem()) {
+				const best = pokemon.getBestStat(false, true);
+				this.boost({ [best]: 1 }, pokemon);
+			}
+		};
+	}
+
+	if (effects.some(e => e.action === 'QUARK_DRIVE_BOOST')) {
+		hooks.onStart = function (this: any, pokemon: any) {
+			if (this.field.isTerrain('electricterrain') || pokemon.useItem()) {
+				const best = pokemon.getBestStat(false, true);
+				this.boost({ [best]: 1 }, pokemon);
+			}
+		};
+	}
+
+	if (effects.some(e => e.action === 'NEUTRALIZE_ABILITIES')) {
+		hooks.onPreStart = function (this: any, pokemon: any) {
+			pokemon.abilityState.ending = false;
+			for (const target of this.getAllActive()) {
+				if (target !== pokemon && !target.getAbility().flags?.cantsuppress) {
+					this.singleEvent('End', target.getAbility(), target.abilityState, target, pokemon);
+				}
 			}
 		};
 	}
