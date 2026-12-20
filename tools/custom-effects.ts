@@ -7,6 +7,10 @@ import { toID } from '../sim/dex';
 
 export interface EffectConditionSpec {
 	moveType?: string;
+	moveCategory?: 'Physical' | 'Special' | 'Status';
+	moveFlag?: string;
+	superEffective?: boolean;
+	fullHpOnly?: boolean;
 	belowHpPercent?: number;
 	weather?: string;
 	terrain?: string;
@@ -15,16 +19,20 @@ export interface EffectConditionSpec {
 }
 
 export interface BattleEffectSpec {
-	trigger: 'ON_SWITCH_IN' | 'ON_ATTACK' | 'ON_DEFEND' | 'ON_CONTACT' | 'ON_TURN_END' | 'PASSIVE';
+	trigger:
+		'ON_SWITCH_IN' | 'ON_ATTACK' | 'ON_AFTER_ATTACK' | 'ON_DEFEND' |
+		'ON_CONTACT' | 'ON_HP_DROP' | 'ON_TURN_END' | 'PASSIVE';
 	condition?: EffectConditionSpec;
 	action:
-		'MULTIPLY_POWER' | 'MULTIPLY_STAT' | 'IMMUNE_TO_TYPE' | 'IMMUNE_AND_HEAL' |
-		'IMMUNE_TO_STATUS' | 'HEAL_PERCENT' | 'DAMAGE_PERCENT' | 'APPLY_STATUS' |
-		'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
+		'MULTIPLY_POWER' | 'MULTIPLY_STAT' | 'MULTIPLY_ACCURACY' | 'MODIFY_CRIT_RATIO' |
+		'SURVIVE_KO' | 'IMMUNE_TO_TYPE' | 'IMMUNE_AND_HEAL' | 'IMMUNE_TO_STATUS' |
+		'HEAL_PERCENT' | 'HEAL_FLAT' | 'DAMAGE_PERCENT' | 'APPLY_STATUS' |
+		'CURE_STATUS' | 'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
 	target?: 'SELF' | 'FOE';
 	chance?: number;
 	multiplier?: number;
 	percent?: number;
+	flatAmount?: number;
 	stat?: 'atk' | 'def' | 'spa' | 'spd' | 'spe';
 	effectStatus?: string;
 	effectWeather?: string;
@@ -38,12 +46,25 @@ function matchesCondition(
 	holder: any,
 	move: any,
 	cond?: EffectConditionSpec,
-	requireContact = false
+	requireContact = false,
+	defender?: any
 ): boolean {
 	if (requireContact && !move?.flags?.contact) return false;
 	if (!cond) return true;
 	if (cond.contactOnly && !move?.flags?.contact) return false;
 	if (cond.moveType && toID(move?.type) !== toID(cond.moveType)) return false;
+	if (cond.moveCategory && move?.category !== cond.moveCategory) return false;
+	if (cond.moveFlag && !move?.flags?.[cond.moveFlag]) return false;
+	if (cond.superEffective) {
+		const effTarget = defender ?? holder;
+		if (!move || !effTarget) return false;
+		const hitMod = effTarget.getMoveHitData?.(move)?.typeMod;
+		const isSuper = typeof hitMod === 'number' ?
+			hitMod > 0 :
+			battle.dex.getEffectiveness(move.type, effTarget) > 0;
+		if (!isSuper) return false;
+	}
+	if (cond.fullHpOnly && holder.hp < holder.maxhp) return false;
 	if (typeof cond.belowHpPercent === 'number') {
 		if (holder.hp * 100 > holder.maxhp * cond.belowHpPercent) return false;
 	}
@@ -72,6 +93,12 @@ function executeSideEffect(battle: any, holder: any, opponent: any, effect: Batt
 			triggered = true;
 		}
 		break;
+	case 'HEAL_FLAT':
+		if (recipient && typeof effect.flatAmount === 'number' && recipient.hp < recipient.maxhp) {
+			battle.heal(effect.flatAmount, recipient, holder);
+			triggered = true;
+		}
+		break;
 	case 'DAMAGE_PERCENT':
 		if (recipient && typeof effect.percent === 'number' && !recipient.fainted) {
 			const amount = Math.max(1, Math.floor(recipient.maxhp * (effect.percent / 100)));
@@ -83,6 +110,14 @@ function executeSideEffect(battle: any, holder: any, opponent: any, effect: Batt
 		if (recipient && effect.effectStatus) {
 			recipient.trySetStatus(toID(effect.effectStatus), holder);
 			triggered = true;
+		}
+		break;
+	case 'CURE_STATUS':
+		if (recipient?.status) {
+			if (!effect.effectStatus || recipient.status === toID(effect.effectStatus)) {
+				recipient.cureStatus();
+				triggered = true;
+			}
 		}
 		break;
 	case 'MODIFY_BOOSTS':
@@ -143,21 +178,129 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 		};
 	}
 
+	const hpDrop = effects.filter(e => e.trigger === 'ON_HP_DROP');
+	if (hpDrop.length) {
+		hooks.onUpdate = function (this: any, pokemon: any) {
+			if (!pokemon?.hp) return;
+			const foe = pokemon.side?.foe?.active?.[0] ?? null;
+			for (const effect of hpDrop) {
+				if (matchesCondition(this, pokemon, null, effect.condition)) {
+					executeSideEffect(this, pokemon, foe, effect);
+				}
+			}
+		};
+	}
+
+	const afterAttack = effects.filter(e => e.trigger === 'ON_AFTER_ATTACK');
+	if (afterAttack.length) {
+		hooks.onAfterMoveSecondarySelf = function (this: any, source: any, target: any, move: any) {
+			if (!source || !move || move.category === 'Status') return;
+			for (const effect of afterAttack) {
+				if (matchesCondition(this, source, move, effect.condition, false, target)) {
+					executeSideEffect(this, source, target, effect);
+				}
+			}
+		};
+	}
+
 	const powerBoosts = effects.filter(
 		e => (e.trigger === 'ON_ATTACK' || e.trigger === 'PASSIVE') && e.action === 'MULTIPLY_POWER'
 	);
 	if (powerBoosts.length) {
-		hooks.onBasePower = function (this: any, basePower: number, source: any, _target: any, move: any) {
+		hooks.onBasePower = function (this: any, basePower: number, source: any, target: any, move: any) {
 			let result = basePower;
 			for (const effect of powerBoosts) {
 				if (typeof effect.multiplier === 'number' &&
-					matchesCondition(this, source, move, effect.condition) &&
+					matchesCondition(this, source, move, effect.condition, false, target) &&
 					passesChance(this, effect.chance)) {
 					result = this.chainModify(effect.multiplier);
 					if (effect.consumeItem && typeof source.useItem === 'function') source.useItem();
 				}
 			}
 			return result;
+		};
+	}
+
+	const defendPowerMods = effects.filter(
+		e => e.trigger === 'ON_DEFEND' && e.action === 'MULTIPLY_POWER'
+	);
+	if (defendPowerMods.length) {
+		hooks.onSourceModifyDamage = function (this: any, damage: number, _source: any, target: any, move: any) {
+			let result = damage;
+			for (const effect of defendPowerMods) {
+				if (typeof effect.multiplier === 'number' &&
+					matchesCondition(this, target, move, effect.condition, false, target) &&
+					passesChance(this, effect.chance)) {
+					result = this.chainModify(effect.multiplier);
+					if (effect.consumeItem && typeof target.useItem === 'function') target.useItem();
+				}
+			}
+			return result;
+		};
+	}
+
+	const attackAccMods = effects.filter(
+		e => (e.trigger === 'ON_ATTACK' || e.trigger === 'PASSIVE') && e.action === 'MULTIPLY_ACCURACY'
+	);
+	if (attackAccMods.length) {
+		hooks.onSourceModifyAccuracy = function (this: any, accuracy: number, source: any, target: any, move: any) {
+			if (typeof accuracy !== 'number') return accuracy;
+			let result = accuracy;
+			for (const effect of attackAccMods) {
+				if (typeof effect.multiplier === 'number' &&
+					matchesCondition(this, source, move, effect.condition, false, target)) {
+					result = this.chainModify(effect.multiplier);
+				}
+			}
+			return result;
+		};
+	}
+
+	const defendAccMods = effects.filter(
+		e => e.trigger === 'ON_DEFEND' && e.action === 'MULTIPLY_ACCURACY'
+	);
+	if (defendAccMods.length) {
+		hooks.onModifyAccuracy = function (this: any, accuracy: number, target: any, _source: any, move: any) {
+			if (typeof accuracy !== 'number') return accuracy;
+			let result = accuracy;
+			for (const effect of defendAccMods) {
+				if (typeof effect.multiplier === 'number' &&
+					matchesCondition(this, target, move, effect.condition, false, target)) {
+					result = this.chainModify(effect.multiplier);
+				}
+			}
+			return result;
+		};
+	}
+
+	const critMods = effects.filter(e => e.action === 'MODIFY_CRIT_RATIO' && typeof e.flatAmount === 'number');
+	if (critMods.length) {
+		hooks.onModifyCritRatio = function (this: any, critRatio: number, source: any, target: any, move: any) {
+			let result = critRatio;
+			for (const effect of critMods) {
+				if (typeof effect.flatAmount === 'number' &&
+					matchesCondition(this, source, move, effect.condition, false, target)) {
+					result += effect.flatAmount;
+				}
+			}
+			return result;
+		};
+	}
+
+	const surviveKo = effects.filter(e => e.action === 'SURVIVE_KO');
+	if (surviveKo.length) {
+		hooks.onDamagePriority = -40;
+		hooks.onDamage = function (this: any, damage: number, target: any, _source: any, effect: any) {
+			if (effect?.effectType !== 'Move' || damage < target.hp) return;
+			for (const rule of surviveKo) {
+				if (matchesCondition(this, target, effect, rule.condition, false, target) &&
+					passesChance(this, rule.chance)) {
+					if (rule.consumeItem && typeof target.useItem === 'function') {
+						if (!target.useItem()) continue;
+					}
+					return target.hp - 1;
+				}
+			}
 		};
 	}
 
@@ -208,13 +351,14 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 	const onHitEffects = effects.filter(
 		e => (e.trigger === 'ON_CONTACT' || e.trigger === 'ON_DEFEND') &&
 			e.action !== 'IMMUNE_TO_TYPE' && e.action !== 'IMMUNE_AND_HEAL' &&
-			e.action !== 'MULTIPLY_POWER' && e.action !== 'MULTIPLY_STAT'
+			e.action !== 'MULTIPLY_POWER' && e.action !== 'MULTIPLY_STAT' &&
+			e.action !== 'MULTIPLY_ACCURACY' && e.action !== 'SURVIVE_KO'
 	);
 	if (onHitEffects.length) {
 		hooks.onDamagingHit = function (this: any, _damage: number, target: any, source: any, move: any) {
 			for (const effect of onHitEffects) {
 				const requireContact = effect.trigger === 'ON_CONTACT';
-				if (matchesCondition(this, target, move, effect.condition, requireContact)) {
+				if (matchesCondition(this, target, move, effect.condition, requireContact, target)) {
 					executeSideEffect(this, target, source, effect);
 				}
 			}

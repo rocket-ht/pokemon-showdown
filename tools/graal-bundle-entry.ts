@@ -427,18 +427,28 @@ function syncAssets(
 		}
 	}
 
+	const stripCallbacks = (obj: Record<string, any>): Record<string, any> => {
+		const clean: Record<string, any> = {};
+		for (const [k, v] of Object.entries(obj)) {
+			if (typeof v !== 'function' && !k.startsWith('on')) {
+				clean[k] = v;
+			}
+		}
+		return clean;
+	};
+
 	if (abilitiesJson) {
 		const abilityOverrides: Record<string, any> = JSON.parse(abilitiesJson);
 		for (const [rawId, entry] of Object.entries(abilityOverrides)) {
 			const id = toID(rawId);
 			const existing = data.Abilities[id];
-			const compiledHooks = Array.isArray(entry.effects) ?
+			const hasCustomEffects = Array.isArray(entry.effects) && entry.effects.length > 0;
+			const compiledHooks = hasCustomEffects ?
 				compileBattleEffects(entry.effects as BattleEffectSpec[]) :
 				{};
 			const { effects: _ignored, ...rest } = entry;
-			data.Abilities[id] = existing ?
-				{ ...existing, ...rest, ...compiledHooks } :
-				{ num: 10000, ...rest, ...compiledHooks };
+			const base = existing ? (hasCustomEffects ? stripCallbacks(existing) : existing) : { num: 10000 };
+			data.Abilities[id] = { ...base, ...rest, ...compiledHooks };
 			(Dex.abilities as any).abilityCache?.delete?.(id);
 		}
 	}
@@ -448,13 +458,15 @@ function syncAssets(
 		for (const [rawId, entry] of Object.entries(itemOverrides)) {
 			const id = toID(rawId);
 			const existing = data.Items[id];
-			const compiledHooks = Array.isArray(entry.effects) ?
+			const hasCustomEffects = Array.isArray(entry.effects) && entry.effects.length > 0;
+			const compiledHooks = hasCustomEffects ?
 				compileBattleEffects(entry.effects as BattleEffectSpec[]) :
 				{};
 			const { effects: _ignored, ...rest } = entry;
-			data.Items[id] = existing ?
-				{ ...existing, ...rest, ...compiledHooks } :
-				{ num: 10000, gen: Dex.gen, ...rest, ...compiledHooks };
+			const base = existing ?
+				(hasCustomEffects ? stripCallbacks(existing) : existing) :
+				{ num: 10000, gen: Dex.gen };
+			data.Items[id] = { ...base, ...rest, ...compiledHooks };
 			(Dex.items as any).itemCache?.delete?.(id);
 		}
 	}
