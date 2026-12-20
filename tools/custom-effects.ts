@@ -9,6 +9,8 @@ export interface EffectConditionSpec {
 	moveType?: string;
 	moveCategory?: 'Physical' | 'Special' | 'Status';
 	moveFlag?: string;
+	foeType?: string;
+	groundedFoeOnly?: boolean;
 	superEffective?: boolean;
 	fullHpOnly?: boolean;
 	belowHpPercent?: number;
@@ -20,14 +22,17 @@ export interface EffectConditionSpec {
 
 export interface BattleEffectSpec {
 	trigger:
-		'ON_SWITCH_IN' | 'ON_ATTACK' | 'ON_AFTER_ATTACK' | 'ON_DEFEND' |
-		'ON_CONTACT' | 'ON_HP_DROP' | 'ON_TURN_END' | 'PASSIVE';
+		'ON_SWITCH_IN' | 'ON_SWITCH_OUT' | 'ON_ATTACK' | 'ON_AFTER_ATTACK' |
+		'ON_DEFEND' | 'ON_CONTACT' | 'ON_KO' | 'ON_HP_DROP' | 'ON_TURN_END' | 'PASSIVE';
 	condition?: EffectConditionSpec;
 	action:
-		'MULTIPLY_POWER' | 'MULTIPLY_STAT' | 'MULTIPLY_ACCURACY' | 'MODIFY_CRIT_RATIO' |
-		'SURVIVE_KO' | 'IMMUNE_TO_TYPE' | 'IMMUNE_AND_HEAL' | 'IMMUNE_TO_STATUS' |
-		'HEAL_PERCENT' | 'HEAL_FLAT' | 'DAMAGE_PERCENT' | 'APPLY_STATUS' |
-		'CURE_STATUS' | 'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
+		'MULTIPLY_POWER' | 'MULTIPLY_STAT' | 'MULTIPLY_ACCURACY' | 'MULTIPLY_STAB' |
+		'MULTIPLY_SECONDARY_CHANCE' | 'MULTIPLY_BOOSTS' | 'INVERT_BOOSTS' |
+		'MODIFY_CRIT_RATIO' | 'MODIFY_PRIORITY' | 'SURVIVE_KO' | 'TRAP_FOE' |
+		'IMMUNE_TO_TYPE' | 'IMMUNE_TO_MOVE' | 'IMMUNE_AND_HEAL' | 'IMMUNE_TO_STATUS' |
+		'IMMUNE_TO_CRIT' | 'PREVENT_STAT_DROP' | 'HEAL_PERCENT' | 'HEAL_FLAT' |
+		'DAMAGE_PERCENT' | 'APPLY_STATUS' | 'CURE_STATUS' | 'MODIFY_BOOSTS' |
+		'SET_WEATHER' | 'SET_TERRAIN';
 	target?: 'SELF' | 'FOE';
 	chance?: number;
 	multiplier?: number;
@@ -55,6 +60,14 @@ function matchesCondition(
 	if (cond.moveType && toID(move?.type) !== toID(cond.moveType)) return false;
 	if (cond.moveCategory && move?.category !== cond.moveCategory) return false;
 	if (cond.moveFlag && !move?.flags?.[cond.moveFlag]) return false;
+	if (cond.foeType) {
+		const foe = defender ?? holder?.side?.foe?.active?.[0];
+		if (!foe || typeof foe.hasType !== 'function' || !foe.hasType(cond.foeType)) return false;
+	}
+	if (cond.groundedFoeOnly) {
+		const foe = defender ?? holder?.side?.foe?.active?.[0];
+		if (!foe || typeof foe.isGrounded !== 'function' || !foe.isGrounded()) return false;
+	}
 	if (cond.superEffective) {
 		const effTarget = defender ?? holder;
 		if (!move || !effTarget) return false;
@@ -157,8 +170,32 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 		hooks.onStart = function (this: any, pokemon: any) {
 			const foe = pokemon.side?.foe?.active?.[0] ?? null;
 			for (const effect of switchIn) {
-				if (matchesCondition(this, pokemon, null, effect.condition)) {
+				if (matchesCondition(this, pokemon, null, effect.condition, false, foe)) {
 					executeSideEffect(this, pokemon, foe, effect);
+				}
+			}
+		};
+	}
+
+	const switchOut = effects.filter(e => e.trigger === 'ON_SWITCH_OUT');
+	if (switchOut.length) {
+		hooks.onSwitchOut = function (this: any, pokemon: any) {
+			const foe = pokemon.side?.foe?.active?.[0] ?? null;
+			for (const effect of switchOut) {
+				if (matchesCondition(this, pokemon, null, effect.condition, false, foe)) {
+					executeSideEffect(this, pokemon, foe, effect);
+				}
+			}
+		};
+	}
+
+	const onKo = effects.filter(e => e.trigger === 'ON_KO');
+	if (onKo.length) {
+		hooks.onSourceAfterFaint = function (this: any, length: number, target: any, source: any, effect: any) {
+			if (effect?.effectType !== 'Move') return;
+			for (const rule of onKo) {
+				if (matchesCondition(this, source, effect, rule.condition, false, target)) {
+					executeSideEffect(this, source, target, rule);
 				}
 			}
 		};
@@ -171,7 +208,7 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 		hooks.onResidual = function (this: any, pokemon: any) {
 			const foe = pokemon.side?.foe?.active?.[0] ?? null;
 			for (const effect of turnEnd) {
-				if (matchesCondition(this, pokemon, null, effect.condition)) {
+				if (matchesCondition(this, pokemon, null, effect.condition, false, foe)) {
 					executeSideEffect(this, pokemon, foe, effect);
 				}
 			}
@@ -184,7 +221,7 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 			if (!pokemon?.hp) return;
 			const foe = pokemon.side?.foe?.active?.[0] ?? null;
 			for (const effect of hpDrop) {
-				if (matchesCondition(this, pokemon, null, effect.condition)) {
+				if (matchesCondition(this, pokemon, null, effect.condition, false, foe)) {
 					executeSideEffect(this, pokemon, foe, effect);
 				}
 			}
@@ -198,6 +235,30 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 			for (const effect of afterAttack) {
 				if (matchesCondition(this, source, move, effect.condition, false, target)) {
 					executeSideEffect(this, source, target, effect);
+				}
+			}
+		};
+	}
+
+	const trapFoe = effects.filter(e => e.action === 'TRAP_FOE');
+	if (trapFoe.length) {
+		hooks.onFoeTrapPokemon = function (this: any, pokemon: any) {
+			const source = this.effectState?.target;
+			if (!source || !pokemon.isAdjacent(source)) return;
+			for (const effect of trapFoe) {
+				if (matchesCondition(this, source, null, effect.condition, false, pokemon)) {
+					pokemon.tryTrap(true);
+					return;
+				}
+			}
+		};
+		hooks.onFoeMaybeTrapPokemon = function (this: any, pokemon: any, source: any) {
+			const trapper = source ?? this.effectState?.target;
+			if (!trapper || !pokemon.isAdjacent(trapper)) return;
+			for (const effect of trapFoe) {
+				if (matchesCondition(this, trapper, null, effect.condition, false, pokemon)) {
+					pokemon.maybeTrapped = true;
+					return;
 				}
 			}
 		};
@@ -233,6 +294,90 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 					passesChance(this, effect.chance)) {
 					result = this.chainModify(effect.multiplier);
 					if (effect.consumeItem && typeof target.useItem === 'function') target.useItem();
+				}
+			}
+			return result;
+		};
+	}
+
+	const stabMods = effects.filter(e => e.action === 'MULTIPLY_STAB' && typeof e.multiplier === 'number');
+	if (stabMods.length) {
+		hooks.onModifySTAB = function (this: any, stab: number, source: any, target: any, move: any) {
+			let result = stab;
+			for (const effect of stabMods) {
+				if (typeof effect.multiplier === 'number' &&
+					matchesCondition(this, source, move, effect.condition, false, target)) {
+					result = effect.multiplier;
+				}
+			}
+			return result;
+		};
+	}
+
+	const secondaryMods = effects.filter(
+		e => e.action === 'MULTIPLY_SECONDARY_CHANCE' && typeof e.multiplier === 'number'
+	);
+	if (secondaryMods.length) {
+		hooks.onModifyMove = function (this: any, move: any, source: any, target: any) {
+			if (!move.secondaries) return;
+			for (const effect of secondaryMods) {
+				if (typeof effect.multiplier === 'number' &&
+					matchesCondition(this, source, move, effect.condition, false, target)) {
+					for (const secondary of move.secondaries) {
+						if (secondary.chance) secondary.chance *= effect.multiplier;
+					}
+				}
+			}
+		};
+	}
+
+	const boostChanges = effects.filter(
+		e => e.action === 'INVERT_BOOSTS' || (e.action === 'MULTIPLY_BOOSTS' && typeof e.multiplier === 'number')
+	);
+	if (boostChanges.length) {
+		hooks.onChangeBoost = function (this: any, boosts: Record<string, number>, target: any) {
+			for (const effect of boostChanges) {
+				if (!matchesCondition(this, target, null, effect.condition)) continue;
+				for (const stat of Object.keys(boosts)) {
+					if (effect.action === 'INVERT_BOOSTS') {
+						boosts[stat] *= -1;
+					} else if (typeof effect.multiplier === 'number') {
+						boosts[stat] = Math.trunc(boosts[stat] * effect.multiplier);
+					}
+				}
+			}
+		};
+	}
+
+	const preventDrop = effects.filter(e => e.action === 'PREVENT_STAT_DROP');
+	if (preventDrop.length) {
+		hooks.onTryBoost = function (this: any, boost: Record<string, number>, target: any, source: any) {
+			if (source && target === source) return;
+			for (const effect of preventDrop) {
+				if (!matchesCondition(this, target, null, effect.condition, false, source)) continue;
+				for (const stat of Object.keys(boost)) {
+					if (boost[stat] < 0 && (!effect.stat || effect.stat === stat)) {
+						delete boost[stat];
+					}
+				}
+			}
+		};
+	}
+
+	if (effects.some(e => e.action === 'IMMUNE_TO_CRIT')) {
+		hooks.onCriticalHit = false;
+	}
+
+	const priorityMods = effects.filter(
+		e => e.action === 'MODIFY_PRIORITY' && typeof e.flatAmount === 'number'
+	);
+	if (priorityMods.length) {
+		hooks.onModifyPriority = function (this: any, priority: number, pokemon: any, target: any, move: any) {
+			let result = priority;
+			for (const effect of priorityMods) {
+				if (typeof effect.flatAmount === 'number' &&
+					matchesCondition(this, pokemon, move, effect.condition, false, target)) {
+					result += effect.flatAmount;
 				}
 			}
 			return result;
@@ -328,15 +473,15 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 		}
 	}
 
-	const typeImmunities = effects.filter(
+	const moveImmunities = effects.filter(
 		e => (e.trigger === 'ON_DEFEND' || e.trigger === 'PASSIVE') &&
-			(e.action === 'IMMUNE_TO_TYPE' || e.action === 'IMMUNE_AND_HEAL')
+			(e.action === 'IMMUNE_TO_TYPE' || e.action === 'IMMUNE_TO_MOVE' || e.action === 'IMMUNE_AND_HEAL')
 	);
-	if (typeImmunities.length) {
+	if (moveImmunities.length) {
 		hooks.onTryHit = function (this: any, target: any, source: any, move: any) {
 			if (target === source) return;
-			for (const effect of typeImmunities) {
-				if (matchesCondition(this, target, move, effect.condition)) {
+			for (const effect of moveImmunities) {
+				if (matchesCondition(this, target, move, effect.condition, false, target)) {
 					if (effect.action === 'IMMUNE_AND_HEAL' && typeof effect.percent === 'number') {
 						const amount = Math.max(1, Math.floor(target.maxhp * (effect.percent / 100)));
 						this.heal(amount, target);
@@ -350,9 +495,10 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 
 	const onHitEffects = effects.filter(
 		e => (e.trigger === 'ON_CONTACT' || e.trigger === 'ON_DEFEND') &&
-			e.action !== 'IMMUNE_TO_TYPE' && e.action !== 'IMMUNE_AND_HEAL' &&
-			e.action !== 'MULTIPLY_POWER' && e.action !== 'MULTIPLY_STAT' &&
-			e.action !== 'MULTIPLY_ACCURACY' && e.action !== 'SURVIVE_KO'
+			e.action !== 'IMMUNE_TO_TYPE' && e.action !== 'IMMUNE_TO_MOVE' &&
+			e.action !== 'IMMUNE_AND_HEAL' && e.action !== 'MULTIPLY_POWER' &&
+			e.action !== 'MULTIPLY_STAT' && e.action !== 'MULTIPLY_ACCURACY' &&
+			e.action !== 'SURVIVE_KO'
 	);
 	if (onHitEffects.length) {
 		hooks.onDamagingHit = function (this: any, _damage: number, target: any, source: any, move: any) {
