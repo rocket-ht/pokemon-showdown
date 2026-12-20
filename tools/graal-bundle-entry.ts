@@ -8,12 +8,13 @@
  *   - startBattle(callback, battleId, formatJson, sidesJson)
  *   - sendBattleMessage(battleId, lines)
  *   - endBattle(battleId)
- *   - syncAssets(speciesJson, movesJson, abilitiesJson, typesJson)
+ *   - syncAssets(speciesJson, movesJson, abilitiesJson, typesJson, itemsJson)
  *   - ping()
  */
 
 import { Dex, toID } from '../sim/dex';
 import { EngineBattle, rosters } from '../sim/engine-battle-stream';
+import { compileBattleEffects, type BattleEffectSpec } from './custom-effects';
 
 // Static imports of base data so Showdown runs 100% in-memory with zero fs I/O.
 import * as AbilitiesData from '../data/abilities';
@@ -339,7 +340,13 @@ function toShowdownTypeName(raw: string): string {
 	return id ? id.charAt(0).toUpperCase() + id.slice(1) : '';
 }
 
-function syncAssets(speciesJson: string, movesJson: string, abilitiesJson: string, typesJson?: string) {
+function syncAssets(
+	speciesJson: string,
+	movesJson: string,
+	abilitiesJson: string,
+	typesJson?: string,
+	itemsJson?: string
+) {
 	const data = Dex.data;
 
 	if (typesJson) {
@@ -425,8 +432,30 @@ function syncAssets(speciesJson: string, movesJson: string, abilitiesJson: strin
 		for (const [rawId, entry] of Object.entries(abilityOverrides)) {
 			const id = toID(rawId);
 			const existing = data.Abilities[id];
-			data.Abilities[id] = existing ? { ...existing, ...entry } : { num: 10000, ...entry };
+			const compiledHooks = Array.isArray(entry.effects) ?
+				compileBattleEffects(entry.effects as BattleEffectSpec[]) :
+				{};
+			const { effects: _ignored, ...rest } = entry;
+			data.Abilities[id] = existing ?
+				{ ...existing, ...rest, ...compiledHooks } :
+				{ num: 10000, ...rest, ...compiledHooks };
 			(Dex.abilities as any).abilityCache?.delete?.(id);
+		}
+	}
+
+	if (itemsJson) {
+		const itemOverrides: Record<string, any> = JSON.parse(itemsJson);
+		for (const [rawId, entry] of Object.entries(itemOverrides)) {
+			const id = toID(rawId);
+			const existing = data.Items[id];
+			const compiledHooks = Array.isArray(entry.effects) ?
+				compileBattleEffects(entry.effects as BattleEffectSpec[]) :
+				{};
+			const { effects: _ignored, ...rest } = entry;
+			data.Items[id] = existing ?
+				{ ...existing, ...rest, ...compiledHooks } :
+				{ num: 10000, gen: Dex.gen, ...rest, ...compiledHooks };
+			(Dex.items as any).itemCache?.delete?.(id);
 		}
 	}
 }
