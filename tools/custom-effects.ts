@@ -708,3 +708,157 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 
 	return hooks;
 }
+
+export interface DynamicPowerSpec {
+	mode:
+		'DOUBLE_IF_USER_STATUS' | 'DOUBLE_IF_TARGET_STATUS' | 'DOUBLE_IF_TARGET_POISONED' |
+		'DOUBLE_IF_TARGET_BELOW_HALF_HP' | 'DOUBLE_IF_NO_ITEM' | 'BOOST_IF_TARGET_HAS_ITEM' |
+		'BOOST_IF_SUPER_EFFECTIVE' | 'SCALE_BY_USER_HP' | 'SCALE_BY_TARGET_HP' |
+		'SCALE_BY_TARGET_WEIGHT' | 'SCALE_BY_WEIGHT_RATIO' | 'SCALE_BY_USER_BOOSTS';
+	multiplier?: number;
+}
+
+export interface MoveMechanicsSpec {
+	dynamicPower?: DynamicPowerSpec;
+	dynamicDamage?: 'HALF_TARGET_HP' | 'MATCH_USER_HP' | 'USER_HP_SACRIFICE';
+	removesItem?: boolean;
+	breaksScreens?: boolean;
+	clearsHazards?: boolean;
+	clearsTerrain?: boolean;
+	resetsBoosts?: boolean;
+}
+
+const HAZARD_IDS = ['spikes', 'toxicspikes', 'stealthrock', 'stickyweb'];
+const SCREEN_IDS = ['reflect', 'lightscreen', 'auroraveil'];
+
+export function compileMoveMechanics(spec: MoveMechanicsSpec): Record<string, any> {
+	const hooks: Record<string, any> = {};
+
+	if (spec.dynamicPower) {
+		const { mode, multiplier } = spec.dynamicPower;
+		hooks.basePowerCallback = function (this: any, pokemon: any, target: any, move: any) {
+			const bp: number = move.basePower || 0;
+			switch (mode) {
+			case 'DOUBLE_IF_USER_STATUS': {
+				const mult = multiplier ?? 2;
+				return pokemon.status && pokemon.status !== 'slp' ? Math.floor(bp * mult) : bp;
+			}
+			case 'DOUBLE_IF_TARGET_STATUS': {
+				const mult = multiplier ?? 2;
+				return target?.status ? Math.floor(bp * mult) : bp;
+			}
+			case 'DOUBLE_IF_TARGET_POISONED': {
+				const mult = multiplier ?? 2;
+				return (target?.status === 'psn' || target?.status === 'tox') ? Math.floor(bp * mult) : bp;
+			}
+			case 'DOUBLE_IF_TARGET_BELOW_HALF_HP': {
+				const mult = multiplier ?? 2;
+				return target && target.hp * 2 <= target.maxhp ? Math.floor(bp * mult) : bp;
+			}
+			case 'DOUBLE_IF_NO_ITEM': {
+				const mult = multiplier ?? 2;
+				return !pokemon.item ? Math.floor(bp * mult) : bp;
+			}
+			case 'BOOST_IF_TARGET_HAS_ITEM': {
+				const mult = multiplier ?? 1.5;
+				const item = target?.getItem?.();
+				return item?.id && this.singleEvent('TakeItem', item, target.itemState, target, target, move, item) !== false ?
+					Math.floor(bp * mult) :
+					bp;
+			}
+			case 'BOOST_IF_SUPER_EFFECTIVE': {
+				const mult = multiplier ?? (5461 / 4096);
+				return target && this.dex.getEffectiveness(move.type, target) > 0 ? Math.floor(bp * mult) : bp;
+			}
+			case 'SCALE_BY_USER_HP':
+				return Math.max(1, Math.floor((bp * pokemon.hp) / pokemon.maxhp));
+			case 'SCALE_BY_TARGET_HP':
+				return target ? Math.max(1, Math.floor((bp * target.hp) / target.maxhp)) : bp;
+			case 'SCALE_BY_TARGET_WEIGHT': {
+				const w = target?.getWeight?.() ?? 0;
+				if (w >= 2000) return 120;
+				if (w >= 1000) return 100;
+				if (w >= 500) return 80;
+				if (w >= 250) return 60;
+				if (w >= 100) return 40;
+				return 20;
+			}
+			case 'SCALE_BY_WEIGHT_RATIO': {
+				const ratio = (pokemon.getWeight?.() ?? 1) / Math.max(1, target?.getWeight?.() ?? 1);
+				if (ratio >= 5) return 120;
+				if (ratio >= 4) return 100;
+				if (ratio >= 3) return 80;
+				if (ratio >= 2) return 60;
+				return 40;
+			}
+			case 'SCALE_BY_USER_BOOSTS': {
+				let totalBoosts = 0;
+				for (const val of Object.values(pokemon.boosts || {})) {
+					if (typeof val === 'number' && val > 0) totalBoosts += val;
+				}
+				return bp + 20 * totalBoosts;
+			}
+			default:
+				return bp;
+			}
+		};
+	}
+
+	if (spec.dynamicDamage) {
+		const mode = spec.dynamicDamage;
+		hooks.damageCallback = function (this: any, pokemon: any, target: any) {
+			switch (mode) {
+			case 'HALF_TARGET_HP':
+				return this.clampIntRange(Math.floor(target.hp / 2), 1);
+			case 'MATCH_USER_HP':
+				return target.hp > pokemon.hp ? target.hp - pokemon.hp : false;
+			case 'USER_HP_SACRIFICE': {
+				const dmg = pokemon.hp;
+				pokemon.faint();
+				return dmg;
+			}
+			default:
+				return false;
+			}
+		};
+	}
+
+	if (spec.breaksScreens) {
+		hooks.onTryHit = function (this: any, pokemon: any) {
+			for (const screen of SCREEN_IDS) {
+				pokemon.side.removeSideCondition(screen);
+			}
+		};
+	}
+
+	if (spec.removesItem || spec.clearsHazards || spec.clearsTerrain || spec.resetsBoosts) {
+		hooks.onAfterHit = function (this: any, target: any, source: any, move: any) {
+			if (spec.removesItem && source.hp && target?.hp) {
+				const item = target.takeItem(source);
+				if (item) {
+					this.add('-enditem', target, item.name, '[from] move: ' + move.name, '[of] ' + source);
+				}
+			}
+			if (spec.clearsHazards) {
+				for (const hazard of HAZARD_IDS) {
+					source.side.removeSideCondition(hazard);
+					if (move.category === 'Status' && target?.side) {
+						target.side.removeSideCondition(hazard);
+					}
+				}
+			}
+			if (spec.clearsTerrain && this.field.terrain) {
+				this.field.clearTerrain();
+			}
+			if (spec.resetsBoosts) {
+				if (move.target === 'all') {
+					this.clearAllBoosts();
+				} else if (target) {
+					target.clearBoosts();
+				}
+			}
+		};
+	}
+
+	return hooks;
+}

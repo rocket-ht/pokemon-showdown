@@ -14,7 +14,7 @@
 
 import { Dex, toID } from '../sim/dex';
 import { EngineBattle, rosters } from '../sim/engine-battle-stream';
-import { compileBattleEffects, type BattleEffectSpec } from './custom-effects';
+import { compileBattleEffects, compileMoveMechanics, type BattleEffectSpec } from './custom-effects';
 
 // Static imports of base data so Showdown runs 100% in-memory with zero fs I/O.
 import * as AbilitiesData from '../data/abilities';
@@ -406,21 +406,48 @@ function syncAssets(
 		for (const [rawId, entry] of Object.entries(moveOverrides)) {
 			const id = toID(rawId);
 			const existing = data.Moves[id];
+			const {
+				dynamicPower,
+				dynamicDamage,
+				removesItem,
+				breaksScreens,
+				clearsHazards,
+				clearsTerrain,
+				resetsBoosts,
+				...rest
+			} = entry;
+			const compiledMoveHooks = compileMoveMechanics({
+				dynamicPower,
+				dynamicDamage,
+				removesItem,
+				breaksScreens,
+				clearsHazards,
+				clearsTerrain,
+				resetsBoosts,
+			});
 			if (existing) {
-				const merged: any = { ...existing, ...entry };
-				if (entry.secondaries) {
+				const merged: any = { ...existing, ...rest };
+				if (rest.secondaries) {
 					delete merged.secondary;
-				} else if (entry.secondary) {
+				} else if (rest.secondary) {
 					delete merged.secondaries;
 				}
-				data.Moves[id] = merged;
+				if (dynamicPower) {
+					delete merged.onBasePower;
+					delete merged.basePowerCallback;
+				}
+				if (dynamicDamage) {
+					delete merged.damageCallback;
+				}
+				data.Moves[id] = { ...merged, ...compiledMoveHooks };
 			} else {
 				data.Moves[id] = {
 					num: 10000,
 					target: 'normal',
 					flags: { protect: 1, mirror: 1 },
 					secondary: null,
-					...entry,
+					...rest,
+					...compiledMoveHooks,
 				};
 			}
 			(Dex.moves as any).moveCache?.delete?.(id);
