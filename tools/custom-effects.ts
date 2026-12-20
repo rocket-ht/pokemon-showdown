@@ -17,10 +17,17 @@ export interface EffectConditionSpec {
 	foeType?: string;
 	groundedFoeOnly?: boolean;
 	superEffective?: boolean;
+	notVeryEffective?: boolean;
+	hasRecoil?: boolean;
+	hasSecondaries?: boolean;
+	movedLast?: boolean;
+	targetJustSwitched?: boolean;
+	foePoisoned?: boolean;
 	fullHpOnly?: boolean;
 	belowHpPercent?: number;
 	weather?: string;
 	terrain?: string;
+	pseudoWeather?: string;
 	status?: string;
 	volatileStatus?: string;
 	foeStatus?: string;
@@ -35,17 +42,24 @@ export interface BattleEffectSpec {
 	condition?: EffectConditionSpec;
 	action:
 		'MULTIPLY_POWER' | 'MULTIPLY_STAT' | 'MULTIPLY_ACCURACY' | 'MULTIPLY_STAB' |
-		'MULTIPLY_SECONDARY_CHANCE' | 'MULTIPLY_BOOSTS' | 'INVERT_BOOSTS' |
-		'MODIFY_CRIT_RATIO' | 'MODIFY_PRIORITY' | 'CHANGE_MOVE_TYPE' |
-		'IGNORE_ABILITY_ON_ATTACK' | 'IGNORE_SCREENS_ON_ATTACK' |
+		'MULTIPLY_CRIT_DAMAGE' | 'MULTIPLY_SECONDARY_CHANCE' | 'MULTIPLY_WEIGHT' |
+		'MULTIPLY_DRAIN_HEAL' | 'MULTIPLY_BOOSTS' | 'INVERT_BOOSTS' |
+		'MODIFY_CRIT_RATIO' | 'MODIFY_PRIORITY' | 'FORCE_CRIT' | 'NEVER_MISS' |
+		'MAX_MULTI_HITS' | 'STRIP_SECONDARIES_AND_BOOST' | 'SKIP_CHARGE_TURN' |
+		'GO_FIRST_IN_BRACKET' | 'GO_LAST_IN_BRACKET' | 'CHOICE_LOCK' |
+		'CHANGE_MOVE_TYPE' | 'IGNORE_ABILITY_ON_ATTACK' | 'IGNORE_SCREENS_ON_ATTACK' |
+		'IGNORE_GHOST_IMMUNITY' | 'BYPASS_PROTECT_ON_CONTACT' |
 		'REMOVE_CONTACT_ON_ATTACK' | 'DISABLE_STATUS_MOVES' | 'BLOCK_PRIORITY_MOVES' |
-		'SURVIVE_KO' | 'TRAP_FOE' | 'IMMUNE_TO_TYPE' | 'IMMUNE_TO_MOVE' |
-		'IMMUNE_AND_HEAL' | 'IMMUNE_TO_STATUS' | 'IMMUNE_TO_VOLATILE' |
-		'IMMUNE_TO_CRIT' | 'IMMUNE_TO_INDIRECT_DAMAGE' | 'IMMUNE_TO_SECONDARY' |
-		'IMMUNE_TO_TRAP' | 'ONLY_SUPER_EFFECTIVE_HITS' | 'PREVENT_STAT_DROP' |
-		'HEAL_PERCENT' | 'HEAL_FLAT' | 'HEAL_PERCENT_OF_DAMAGE' | 'DAMAGE_PERCENT' |
-		'APPLY_STATUS' | 'CURE_STATUS' | 'APPLY_VOLATILE' | 'CURE_VOLATILE' |
-		'RESTORE_PP' | 'BOOST_BEST_STAT' | 'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
+		'SURVIVE_KO' | 'TRAP_FOE' | 'FORCE_SWITCH' | 'RESTORE_LOWERED_STATS' |
+		'BOOST_RANDOM_STAT' | 'GROUND_HOLDER' | 'NEGATE_TYPE_IMMUNITY' |
+		'PREVENT_ABILITY_CHANGE' | 'CONSUME_HELD_ITEM' | 'IMMUNE_TO_TYPE' |
+		'IMMUNE_TO_MOVE' | 'IMMUNE_AND_HEAL' | 'IMMUNE_TO_STATUS' |
+		'IMMUNE_TO_VOLATILE' | 'IMMUNE_TO_CRIT' | 'IMMUNE_TO_RECOIL' |
+		'IMMUNE_TO_INDIRECT_DAMAGE' | 'IMMUNE_TO_SECONDARY' | 'IMMUNE_TO_TRAP' |
+		'ONLY_SUPER_EFFECTIVE_HITS' | 'PREVENT_STAT_DROP' | 'HEAL_PERCENT' |
+		'HEAL_FLAT' | 'HEAL_PERCENT_OF_DAMAGE' | 'DAMAGE_PERCENT' | 'APPLY_STATUS' |
+		'CURE_STATUS' | 'APPLY_VOLATILE' | 'CURE_VOLATILE' | 'RESTORE_PP' |
+		'BOOST_BEST_STAT' | 'MODIFY_BOOSTS' | 'SET_WEATHER' | 'SET_TERRAIN';
 	target?: 'SELF' | 'FOE';
 	chance?: number;
 	multiplier?: number;
@@ -113,12 +127,38 @@ function matchesCondition(
 			battle.dex.getEffectiveness(move.type, effTarget) > 0;
 		if (!isSuper) return false;
 	}
+	if (cond.notVeryEffective) {
+		const effTarget = defender ?? holder;
+		if (!move || !effTarget) return false;
+		const hitMod = effTarget.getMoveHitData?.(move)?.typeMod;
+		const isNve = typeof hitMod === 'number' ?
+			hitMod < 0 :
+			battle.dex.getEffectiveness(move.type, effTarget) < 0;
+		if (!isNve) return false;
+	}
+	if (cond.hasRecoil && !move?.recoil && !move?.hasCrashDamage) return false;
+	if (cond.hasSecondaries && !move?.secondaries?.length) return false;
+	if (cond.movedLast) {
+		const effTarget = defender ?? holder?.side?.foe?.active?.[0];
+		if (effTarget && battle.queue.willMove(effTarget)) return false;
+	}
+	if (cond.targetJustSwitched) {
+		const effTarget = defender ?? holder?.side?.foe?.active?.[0];
+		if (!effTarget?.activeTurns || effTarget.activeTurns > 1 || battle.queue.willMove(effTarget)) {
+			if (effTarget?.activeTurns !== 0) return false;
+		}
+	}
+	if (cond.foePoisoned) {
+		const foe = defender ?? holder?.side?.foe?.active?.[0];
+		if (!foe || (foe.status !== 'psn' && foe.status !== 'tox')) return false;
+	}
 	if (cond.fullHpOnly && holder.hp < holder.maxhp) return false;
 	if (typeof cond.belowHpPercent === 'number') {
 		if (holder.hp * 100 > holder.maxhp * cond.belowHpPercent) return false;
 	}
 	if (cond.weather && !battle.field.isWeather(toID(cond.weather))) return false;
 	if (cond.terrain && !battle.field.isTerrain(toID(cond.terrain))) return false;
+	if (cond.pseudoWeather && !battle.field.getPseudoWeather(toID(cond.pseudoWeather))) return false;
 	if (cond.status && holder.status !== toID(cond.status)) return false;
 	if (cond.volatileStatus && !holder?.volatiles?.[toID(cond.volatileStatus)]) return false;
 	if (cond.foeStatus) {
@@ -220,6 +260,50 @@ function executeSideEffect(
 		if (recipient && typeof recipient.getBestStat === 'function') {
 			const best = recipient.getBestStat(true, true);
 			battle.boost({ [best]: effect.flatAmount ?? 1 }, recipient, holder);
+			triggered = true;
+		}
+		break;
+	case 'BOOST_RANDOM_STAT':
+		if (recipient && typeof effect.flatAmount === 'number') {
+			const stats: ('atk' | 'def' | 'spa' | 'spd' | 'spe')[] = ['atk', 'def', 'spa', 'spd', 'spe'];
+			const candidates = stats.filter(s => (recipient.boosts?.[s] ?? 0) < 6);
+			if (candidates.length) {
+				const chosen = battle.sample(candidates);
+				battle.boost({ [chosen]: effect.flatAmount }, recipient, holder);
+				triggered = true;
+			}
+		}
+		break;
+	case 'RESTORE_LOWERED_STATS':
+		if (recipient?.boosts) {
+			let cleared = false;
+			for (const k of Object.keys(recipient.boosts)) {
+				if (recipient.boosts[k] < 0) {
+					recipient.boosts[k] = 0;
+					cleared = true;
+				}
+			}
+			if (cleared) {
+				battle.add('-clearnegativeboost', recipient, '[silent]');
+				triggered = true;
+			}
+		}
+		break;
+	case 'FORCE_SWITCH':
+		if (recipient && !recipient.fainted) {
+			if (recipient === holder) {
+				if (battle.canSwitch(holder.side)) {
+					holder.switchFlag = true;
+					triggered = true;
+				}
+			} else if (battle.canSwitch(recipient.side)) {
+				recipient.forceSwitchFlag = true;
+				triggered = true;
+			}
+		}
+		break;
+	case 'CONSUME_HELD_ITEM':
+		if (typeof holder.useItem === 'function' && holder.useItem()) {
 			triggered = true;
 		}
 		break;
@@ -408,6 +492,126 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 		};
 	}
 
+	if (effects.some(e => e.action === 'CHOICE_LOCK')) {
+		hooks.onDisableMove = function (this: any, pokemon: any) {
+			if (!pokemon.abilityState?.choiceLock) return;
+			for (const moveSlot of pokemon.moveSlots) {
+				if (moveSlot.id !== pokemon.abilityState.choiceLock) {
+					pokemon.disableMove(moveSlot.id, false, this.effectState.sourceEffect);
+				}
+			}
+		};
+		hooks.onBeforeMove = function (this: any, pokemon: any, _target: any, move: any) {
+			if (move.isZOrMaxPowered || move.id === 'struggle') return;
+			if (pokemon.abilityState && !pokemon.abilityState.choiceLock) {
+				pokemon.abilityState.choiceLock = move.id;
+			}
+		};
+	}
+
+	if (effects.some(e => e.action === 'NEVER_MISS')) {
+		hooks.onAnyInvulnerabilityPriority = 1;
+		hooks.onAnyInvulnerability = function () {
+			return 0;
+		};
+		hooks.onAnyAccuracy = function () {
+			return true;
+		};
+	}
+
+	const critDmgMods = effects.filter(e => e.action === 'MULTIPLY_CRIT_DAMAGE');
+	if (critDmgMods.length) {
+		const mult = critDmgMods[0].multiplier ?? 1.5;
+		hooks.onModifyDamage = function (this: any, damage: number, _source: any, target: any, move: any) {
+			if (target.getMoveHitData(move).crit) {
+				return this.chainModify(mult);
+			}
+			return damage;
+		};
+	}
+
+	const forceCrits = effects.filter(e => e.action === 'FORCE_CRIT');
+	if (forceCrits.length) {
+		hooks.onModifyCritRatio = function (this: any, critRatio: number, source: any, target: any, move: any) {
+			for (const effect of forceCrits) {
+				if (matchesCondition(this, source, move, effect.condition, false, target)) {
+					return 5;
+				}
+			}
+			return critRatio;
+		};
+	}
+
+	const weightMods = effects.filter(e => e.action === 'MULTIPLY_WEIGHT' && typeof e.multiplier === 'number');
+	if (weightMods.length) {
+		hooks.onModifyWeight = function (this: any, weighthg: number) {
+			let res = weighthg;
+			for (const e of weightMods) {
+				if (typeof e.multiplier === 'number') res = Math.max(1, Math.trunc(res * e.multiplier));
+			}
+			return res;
+		};
+	}
+
+	const drainMods = effects.filter(e => e.action === 'MULTIPLY_DRAIN_HEAL' && typeof e.multiplier === 'number');
+	if (drainMods.length) {
+		hooks.onTryHealPriority = 1;
+		hooks.onTryHeal = function (this: any, damage: number, _target: any, _source: any, effect: any) {
+			const heals = ['drain', 'leechseed', 'ingrain', 'aquaring', 'strengthsap'];
+			if (heals.includes(effect?.id)) {
+				let res = damage;
+				for (const e of drainMods) {
+					if (typeof e.multiplier === 'number') res = this.chainModify(e.multiplier);
+				}
+				return res;
+			}
+		};
+	}
+
+	const skipCharge = effects.filter(e => e.action === 'SKIP_CHARGE_TURN');
+	if (skipCharge.length) {
+		hooks.onChargeMove = function (this: any, pokemon: any, _target: any, move: any) {
+			for (const e of skipCharge) {
+				if (matchesCondition(this, pokemon, move, e.condition)) {
+					if (e.consumeItem && typeof pokemon.useItem === 'function' && !pokemon.useItem()) continue;
+					return false;
+				}
+			}
+		};
+	}
+
+	const bracketMods = effects.filter(
+		e => e.action === 'GO_FIRST_IN_BRACKET' || e.action === 'GO_LAST_IN_BRACKET'
+	);
+	if (bracketMods.length) {
+		hooks.onFractionalPriority = function (this: any, priority: number, pokemon: any, _target: any, move: any) {
+			for (const e of bracketMods) {
+				if (!matchesCondition(this, pokemon, move, e.condition)) continue;
+				if (!passesChance(this, e.chance)) continue;
+				if (e.consumeItem && typeof pokemon.useItem === 'function' && !pokemon.useItem()) continue;
+				return e.action === 'GO_FIRST_IN_BRACKET' ? 0.1 : -0.1;
+			}
+			return priority;
+		};
+	}
+
+	if (effects.some(e => e.action === 'GROUND_HOLDER')) {
+		hooks.onEffectiveness = function (this: any, typeMod: number, target: any, type: string, move: any) {
+			if (!target || move.type !== 'Ground') return;
+			if (target.hasType('Flying') && type === 'Flying') return 0;
+		};
+	}
+
+	if (effects.some(e => e.action === 'NEGATE_TYPE_IMMUNITY')) {
+		hooks.onNegateImmunity = false;
+	}
+
+	if (effects.some(e => e.action === 'PREVENT_ABILITY_CHANGE')) {
+		hooks.onSetAbility = function () {
+			return false;
+		};
+	}
+
 	if (effects.some(e => e.action === 'IMMUNE_TO_SECONDARY')) {
 		hooks.onModifySecondaries = function (this: any, secondaries: any[]) {
 			return secondaries.filter(effect => !!effect.self);
@@ -446,7 +650,8 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 	}
 
 	const powerBoosts = effects.filter(
-		e => (e.trigger === 'ON_ATTACK' || e.trigger === 'PASSIVE') && e.action === 'MULTIPLY_POWER'
+		e => (e.trigger === 'ON_ATTACK' || e.trigger === 'PASSIVE') &&
+			(e.action === 'MULTIPLY_POWER' || e.action === 'STRIP_SECONDARIES_AND_BOOST')
 	);
 	if (powerBoosts.length || typeConversions.some(e => typeof e.multiplier === 'number')) {
 		hooks.onBasePower = function (this: any, basePower: number, source: any, target: any, move: any) {
@@ -504,7 +709,11 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 	const moveMutators = effects.filter(
 		e => e.action === 'IGNORE_ABILITY_ON_ATTACK' ||
 			e.action === 'IGNORE_SCREENS_ON_ATTACK' ||
-			e.action === 'REMOVE_CONTACT_ON_ATTACK'
+			e.action === 'REMOVE_CONTACT_ON_ATTACK' ||
+			e.action === 'IGNORE_GHOST_IMMUNITY' ||
+			e.action === 'BYPASS_PROTECT_ON_CONTACT' ||
+			e.action === 'MAX_MULTI_HITS' ||
+			e.action === 'STRIP_SECONDARIES_AND_BOOST'
 	);
 	if (secondaryMods.length || moveMutators.length) {
 		hooks.onModifyMove = function (this: any, move: any, source: any, target: any) {
@@ -513,6 +722,23 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 				if (effect.action === 'IGNORE_ABILITY_ON_ATTACK') move.ignoreAbility = true;
 				if (effect.action === 'IGNORE_SCREENS_ON_ATTACK') move.infiltrates = true;
 				if (effect.action === 'REMOVE_CONTACT_ON_ATTACK' && move.flags) delete move.flags.contact;
+				if (effect.action === 'IGNORE_GHOST_IMMUNITY') {
+					move.ignoreImmunity = move.ignoreImmunity || {};
+					if (move.ignoreImmunity !== true) {
+						move.ignoreImmunity['Fighting'] = true;
+						move.ignoreImmunity['Normal'] = true;
+					}
+				}
+				if (effect.action === 'BYPASS_PROTECT_ON_CONTACT' && move.flags?.contact) {
+					delete move.flags.protect;
+				}
+				if (effect.action === 'MAX_MULTI_HITS' && Array.isArray(move.multihit) && move.multihit.length === 2) {
+					move.multihit = move.multihit[1];
+				}
+				if (effect.action === 'STRIP_SECONDARIES_AND_BOOST' && move.secondaries?.length) {
+					delete move.secondaries;
+					delete move.self;
+				}
 			}
 			if (!move.secondaries) return;
 			for (const effect of secondaryMods) {
@@ -629,9 +855,13 @@ export function compileBattleEffects(effects: BattleEffectSpec[]): Record<string
 
 	const surviveKo = effects.filter(e => e.action === 'SURVIVE_KO');
 	const immuneIndirect = effects.some(e => e.action === 'IMMUNE_TO_INDIRECT_DAMAGE');
-	if (surviveKo.length || immuneIndirect) {
+	const immuneRecoil = effects.some(e => e.action === 'IMMUNE_TO_RECOIL');
+	if (surviveKo.length || immuneIndirect || immuneRecoil) {
 		hooks.onDamagePriority = -40;
 		hooks.onDamage = function (this: any, damage: number, target: any, _source: any, effect: any) {
+			if (immuneRecoil && effect?.id === 'recoil') {
+				return false;
+			}
 			if (immuneIndirect && effect?.effectType !== 'Move') {
 				return false;
 			}
